@@ -3403,7 +3403,7 @@ The windows are rolling and survive a restart: every admitted request is written
 startup. A secret chat's request is counted there as well, which is why the row carries no
 session or message id.
 
-Rate limiting is per user email (from `X-Goog-Authenticated-User-Email` header) and applies to `POST /chat/v1/chat`. All three limits use sliding windows over one in-memory timestamp list per user, so a pod restart empties every window. Returns HTTP 429 naming the limit hit and how long until it lifts (also as `Retry-After`); when several limits are hit it quotes the longest wait. The refusal is recorded as a zero-cost `chat_turn_metrics` row, `outcome='rate_limited'`.
+Rate limiting is per user email (from `X-Goog-Authenticated-User-Email` header) and applies to `POST /chat/v1/chat`. All three limits use sliding windows over one in-memory timestamp list per user, restored from `rate_limit_requests` at startup as above. Returns HTTP 429 naming the limit hit and how long until it lifts (also as `Retry-After`); when several limits are hit it quotes the longest wait. The refusal is recorded as a zero-cost `chat_turn_metrics` row, `outcome='rate_limited'`.
 
 ### MCP server options
 
@@ -3504,6 +3504,51 @@ Tests are in `tests/` using pytest with pytest-asyncio:
 | `test_benchmark_transcript.py` | The side-by-side transcript carries what distinguishes a *wide* arm from a *slow* one (per-call iteration, retry loops, script shapes) and never invents a measurement it lacks — an unattributed call has no iteration, and the final iteration's absent tool phase is not reported as a gap |
 | `test_pairwise_judge.py` | Blind pairwise judging (every judge call goes through a fake client — the suite never spends money): the arm cannot reach the prompt (no arm name, no tool trace, only the shared *user* turns as context), both presentation orders are actually used and seeded reproducibly across processes, a position-biased judge scores no wins, a failed call leaves the pair `unresolved` and does not pay for a second call, the exact sign test and the `MIN_DECISIVE_PAIRS` power rule (no p-value **and no win rate** below it, in the printed report *and* in every restricted table in the saved JSON), and the harness's own distortions being visible per arm rather than assumed even-handed: characters the answer-slicing rule discarded (and `dropped_prose_blocks` returning that same text with the call it followed, for the transcript and never for the judge), length measured on the text **as shown** to the judge rather than raw, per-arm truncation and provenance-marker counts, and pairs with an unextracted answer getting their own restricted table instead of scoring as losses |
 | `test_doc_blocks.py` | The gate for `scripts/gen-doc-blocks.py`: runs it with `--check`, so a generated block in this document that no longer matches its source fails the suite; a hand edit inside a block is rewritten, and a missing marker is refused (exit 2) rather than skipped |
+| `test_rate_limit.py` | The per-user chat limiter's three sliding windows: each limit names itself and lifts on time, users do not share a window, a refusal quotes the longest wait, and the windows survive a restart through `rate_limit_requests` in `chat_history.db`, which prunes what no window can reach |
+| `test_turns.py` | The turn registry: a run outlives the response that started it — a cancelled or late subscriber, cancel and drain, server-side persistence of the answer (nothing for a secret or empty turn), reattach, and the markers a stored turn carries |
+| `test_auth_header_trust.py` | `X-Goog-Authenticated-User-Email` is honoured only from a caller that also presents `INTERNAL_API_SECRET`, including the UTF-8 and non-ASCII-secret wire cases |
+| `test_internal_api_secret.py` | Every consumer of `INTERNAL_API_SECRET` reads the same live value, and the startup guard refuses to run without it |
+| `test_access_grants.py` | Runtime access grants: the table, the auth paths that consult it, the admin API and the reconciler that pushes the table out to oauth2-proxy and Keycloak |
+| `test_broker_provisioning.py` | `POST /provision/{alias}`: a partner's service account creates and links one of its users for the jwt-bearer grant |
+| `test_mcp_proxy.py` | The external MCP proxy: entry syntax, endpoint path and the OAuth refresh-token source, against an in-process mock transport |
+| `test_system_prompt.py` | The system prompt never names a tool the model was not given, nor omits one it was |
+| `test_tool_resolution_single_source.py` | The prompt's tool set and the model's tool set come from one derivation |
+| `test_tool_schema_bounds.py` | The numeric bounds a tool schema declares are forwarded to the model and tied to the constant the server enforces them with |
+| `test_tool_surface_golden.py` | Every resolvable tool surface against the frozen baseline in `tests/golden/tool_surface.json` |
+| `test_custom_gwas_gating.py`, `test_r12_model_gating.py`, `test_phenotype_pc_gating.py` | On-request datasets: the prompt section and tool hints for the custom GWAS, the FinnGen R12 sex-specific and recessive GWAS and the phenotype-PC GWAS exist only where results-api serves them, told apart by data type |
+| `test_schema_docs_gating.py` | Per-profile view gating in `schema_docs`: an unset or unknown `CONFIG_PROFILE` fails closed, and the prompt and tool description inherit the filter |
+| `test_disabled_thinking.py` | Short structured calls (titles, JSON) opt out of thinking, except on models that reject the opt-out |
+| `test_web_search.py` | Domain restriction on the DuckDuckGo path of `web_search`, against a fake backend |
+| `test_search_phenotypes_payload.py` | A `search_phenotypes` hit carries no ranking diagnostics into the conversation |
+| `test_credible_set_summary.py` | The credible-set summariser identifies a set by (resource, dataset, trait, cell_type, cs_id), never by cs_id alone |
+| `test_credible_sets_stats_filter.py` | `get_credible_sets_stats` finds a study by either `trait_original` or `trait` |
+| `test_gene_burden_by_phenotype.py` | `get_gene_based_results_by_phenotype` returns bounded result shapes for an exome-study-sized table |
+| `test_hla_tools.py` | The classical HLA allele tools: `get_hla_by_phenotype` through results-api, `get_hla_by_allele` through BigQuery |
+| `test_rcnv_tools.py` | The rare-CNV dosage sensitivity tools: the SQL text each builds, which carries the significance rule and the "tested, no estimate" exclusion |
+| `test_variant_annotation_version.py` | `get_variant_annotations` relays the release named in the results-api response header and invents none when absent |
+| `test_ld_via_results_api.py` | LD is fetched through results-api, never straight from the public internet the sandbox cannot reach |
+| `test_cell_type_expression.py` | `get_cell_type_expression`: the tool, its SDK function and where it is offered, against a faked results-api transport |
+| `test_protein_structure_tools.py` | The protein structure layer: executor fetches, the three chat tools, the SDK functions and where each is offered, over the reference bundle in `tests/fixtures/structure/` |
+| `test_alphagenome.py` | The AlphaGenome Atlas client against a fake `AtlasClient`: flattening of the per-scorer responses and the batch split |
+| `test_alphagenome_comparison.py` | The measured-vs-predicted comparison, with fake Atlas and db-api boundaries |
+| `test_url_fetch_client.py` | The url-fetcher transport and the per-user fetch cache, pinned against the fetcher's wire contract in genetics-results-suite |
+| `test_url_roundtrip.py` | A value percent-encoded with `_seg()` into a URL path segment survives a real ASGI request byte-identically |
+| `test_sandbox_token.py` | Minting the per-execution sandbox tokens: two audience-bound tokens sharing one `jti`, a 5-minute lifetime, and a hard failure rather than a fallback credential |
+| `test_sandbox_sdk_credential.py` | The SDK reads the per-execution token file named by `SANDBOX_TOKEN_FILE` once, unlinks it, and binds each token to its destination |
+| `test_sdk_import_closure.py` | The import closure of `genetics_mcp_server.sdk`, which bounds what the sandbox image ships |
+| `test_sdk_audit_log.py` | One audit line per SDK function call, in the shape of the tool line |
+| `test_analyze_conversations_sdk_stats.py` | `analyze_conversations` counts SDK function calls separately from tool calls |
+| `test_sdk_empty_result_schema.py` | An empty results-api-backed SDK result keeps its schema |
+| `test_sdk_event_loops.py` | The shared SDK client's connection pool works from a second event loop, against a real socket server |
+| `test_sdk_plots.py` | The standard plots draw the right picture from the frames the SDK returns, with no service reached |
+| `test_sdk_linemodels.py` | The line-models port reproduces the R package on its own examples (`tests/fixtures/linemodels/`) |
+| `test_sdk_mr.py` | `genetics.mr` `harmonise()` and `checks()`: the allele join, the AF cascade and the checks frame |
+| `test_sdk_mr_estimators.py` | The MR estimators reproduce MendelianRandomization and TwoSampleMR against `tests/fixtures/mr/r_reference` |
+| `test_sdk_enrichment.py` | `genetics.enrichment` reproduces R: ORA under both universe conventions, preranked GSEA and the competitive gene-level test |
+| `test_sdk_enrichment_bundle.py` | `genetics.enrichment` over a staged gene set bundle: discovery, lazy loading, identifier resolution and attribution |
+| `test_sdk_enrichment_loci.py` | `genetics.enrichment`'s locus-level functions: `genes_for_loci`, `locus_enrichment` and `simplify` |
+| `test_sdk_structure.py` | `genetics.structure` reproduces the lab's geometry on its reference bundle |
+| `test_sdk_structure_view.py` | `genetics.structure.view` and `.pml` write what the chat's structure viewer and PyMOL can read |
 
 Run tests:
 ```bash
@@ -3822,7 +3867,7 @@ harness issues two arms per case. `--base-url` therefore defaults to
   is free to rise to whatever Anthropic and the local stack will take. Two settings on
   the stack are the binding constraint, and neither is a benchmark flag:
   `RATE_LIMIT_PER_HOUR`/`RATE_LIMIT_PER_DAY`/`RATE_LIMIT_PER_WEEK` (chat-backend's own
-  limiter, 20/40/100 by default — a 50-turn run trips it and the harness treats that 429 as
+  limiter, 40/100/300 by default — a 50-turn run trips it and the harness treats that 429 as
   run-invalidating),
   and `ANTHROPIC_RETRY_RATE_LIMIT=true`, which makes chat-backend wait out an Anthropic
   429 rather than failing the turn. That is push-until-refused-then-back-off, not
@@ -4143,7 +4188,7 @@ harness issues two arms per case. `--base-url` therefore defaults to
 - **A 429 aborts the run** rather than being recorded as one broken turn. It is not a turn
   failing, it is the server refusing everything from here on, and the turns already replayed
   keep their cost while every later turn of their cases cascades to `not_attempted` —
-  measured against the default `RATE_LIMIT_PER_HOUR=20`, a 20-case run saved a report that
+  measured against `RATE_LIMIT_PER_HOUR=20`, a 20-case run saved a report that
   still looked complete (20 cases, both arms, correct `arm_tools`) while carrying 8 of 53
   matched pairs. `RateLimitedError` is the one exception the "a broken turn must not abort
   the run" handler re-raises; `main()` exits 2 after computing the plan's request count and
@@ -4408,6 +4453,8 @@ run covers every worktree too.
 
 - `README.md`: Installation, quick start, the main environment variables, development and the lint gate (the tool reference is "Available tools" above)
 - `.env.example`: All configuration variables
+- `docs/variant-list-analysis.md`: `analyze_variant_list` and its standalone CLI — input format, aggregations, output JSON
+- `docs/cbioportal-integration.md`: the measurement record behind `search_cbioportal`
 - This document: Architecture and implementation details
 
 The `<!-- BEGIN GENERATED -->` blocks in this document are written by `scripts/gen-doc-blocks.py`
