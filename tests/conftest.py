@@ -124,6 +124,25 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def rate_limiter_off_disk(monkeypatch):
+    """Cut the chat rate limiter off from its database; returns the real persist function.
+
+    That database is whatever CHAT_HISTORY_DB resolves to on the machine, so left connected
+    every chat post in the suite would write a row to a developer's real history, and the
+    app's startup would restore those rows into the next test's windows.
+    """
+    from genetics_mcp_server import chat_api
+
+    async def persist_nothing(user):
+        return None
+
+    real_persist = chat_api._persist_admitted_request
+    monkeypatch.setattr(chat_api, "_persist_admitted_request", persist_nothing)
+    monkeypatch.setattr(chat_api, "_restore_rate_limit_windows", lambda: None)
+    return real_persist
+
+
+@pytest.fixture(autouse=True)
 def clear_settings_cache():
     """Defence in depth, not the fix for the order-dependent auth failures — those came from
     an importlib.reload() in test_temperature.py, which was removed. A stale lru_cache was

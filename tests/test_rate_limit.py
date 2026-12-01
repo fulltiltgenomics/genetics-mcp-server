@@ -10,9 +10,9 @@ DAY = rate_limit._DAY
 
 @pytest.fixture
 def clock(monkeypatch):
-    """A monotonic clock the test advances by hand; the limiter never sleeps."""
+    """A clock the test advances by hand; the limiter never sleeps."""
     state = {"now": 1_000_000.0}
-    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: state["now"])
+    monkeypatch.setattr(rate_limit.time, "time", lambda: state["now"])
     rate_limit._requests.clear()
     yield state
     rate_limit._requests.clear()
@@ -79,3 +79,30 @@ def test_configure_sets_all_three_limits():
         2,
         3,
     )
+
+
+def test_restored_requests_count_against_the_windows(clock, limits):
+    now = clock["now"]
+    rate_limit.restore({"u": [now - 10, now - 5]})
+    # two in the last hour: the hourly limit of 2 is already spent
+    assert _send()[1].startswith("hourly limit 2/hour")
+    assert _send("other") == (True, None, None)
+
+
+def test_windows_survive_a_restart_through_the_database(clock, limits, chat_history_db):
+    for _ in range(2):
+        assert _send() == (True, None, None)
+        chat_history_db.record_rate_limit_request("u", clock["now"], rate_limit.LONGEST_WINDOW)
+    rate_limit._requests.clear()
+    assert _send() == (True, None, None)
+
+    rate_limit.restore(
+        chat_history_db.load_rate_limit_requests(clock["now"] - rate_limit.LONGEST_WINDOW)
+    )
+    assert _send()[0] is False
+
+
+def test_recording_a_request_prunes_what_no_window_reaches(chat_history_db):
+    chat_history_db.record_rate_limit_request("u", 1000.0, 100.0)
+    chat_history_db.record_rate_limit_request("u", 1101.0, 100.0)
+    assert chat_history_db.load_rate_limit_requests(0.0) == {"u": [1101.0]}

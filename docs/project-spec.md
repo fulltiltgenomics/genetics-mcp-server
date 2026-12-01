@@ -3394,9 +3394,14 @@ The `/chat/v1/auth` endpoint includes an `is_admin` boolean in its response, use
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `RATE_LIMIT_PER_HOUR` | Max chat messages per user per hour | `20` |
-| `RATE_LIMIT_PER_DAY` | Max chat messages per user per day | `40` |
-| `RATE_LIMIT_PER_WEEK` | Max chat messages per user per week | `100` |
+| `RATE_LIMIT_PER_HOUR` | Max chat messages per user per hour | `40` |
+| `RATE_LIMIT_PER_DAY` | Max chat messages per user per day | `100` |
+| `RATE_LIMIT_PER_WEEK` | Max chat messages per user per week | `300` |
+
+The windows are rolling and survive a restart: every admitted request is written to
+`rate_limit_requests` in `chat_history.db` as a user and a time only, and read back at
+startup. A secret chat's request is counted there as well, which is why the row carries no
+session or message id.
 
 Rate limiting is per user email (from `X-Goog-Authenticated-User-Email` header) and applies to `POST /chat/v1/chat`. All three limits use sliding windows over one in-memory timestamp list per user, so a pod restart empties every window. Returns HTTP 429 naming the limit hit and how long until it lifts (also as `Retry-After`); when several limits are hit it quotes the longest wait. The refusal is recorded as a zero-cost `chat_turn_metrics` row, `outcome='rate_limited'`.
 

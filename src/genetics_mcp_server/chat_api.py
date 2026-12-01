@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ from genetics_mcp_server.logging_config import setup_logging
 
 setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
 
+from genetics_mcp_server import rate_limit
 from genetics_mcp_server.auth import (
     auth_required,
     gateway_asserted_identity,
@@ -457,10 +459,11 @@ async def lifespan(app: FastAPI):
     # unset case is fail-closed at dispatch rather than at startup.
     warn_unless_gateway_identity_secret("chat-backend")
     configure_rate_limit(
-        max_per_hour=int(os.environ.get("RATE_LIMIT_PER_HOUR", "20")),
-        max_per_day=int(os.environ.get("RATE_LIMIT_PER_DAY", "40")),
-        max_per_week=int(os.environ.get("RATE_LIMIT_PER_WEEK", "100")),
+        max_per_hour=int(os.environ.get("RATE_LIMIT_PER_HOUR", "40")),
+        max_per_day=int(os.environ.get("RATE_LIMIT_PER_DAY", "100")),
+        max_per_week=int(os.environ.get("RATE_LIMIT_PER_WEEK", "300")),
     )
+    _restore_rate_limit_windows()
     # eagerly initialize LLM service and external MCP servers at startup
     get_llm_service()
     # initialize download store
@@ -975,6 +978,37 @@ async def _resolve_user_memory(
         return None
 
 
+def _restore_rate_limit_windows() -> None:
+    """Hand the limiter the requests persisted before this process started.
+
+    Not fatal: an unreadable history only means everybody starts with empty windows.
+    """
+    try:
+        rate_limit.restore(
+            get_chat_history_db().load_rate_limit_requests(time.time() - rate_limit.LONGEST_WINDOW)
+        )
+    except Exception as e:
+        logger.warning(f"Rate limit windows not restored: {e}")
+
+
+async def _persist_admitted_request(user: str) -> None:
+    """Write the request the limiter just admitted to disk, so a restart still counts it.
+
+    Best effort and off the event loop, like _record_refusal. A failed write only means a
+    restart forgets this one request. Secret chats are written too: the row is a user and
+    a time, with nothing that says which conversation or that it was secret.
+    """
+    now = time.time()
+    try:
+        await asyncio.to_thread(
+            lambda: get_chat_history_db().record_rate_limit_request(
+                user, now, rate_limit.LONGEST_WINDOW
+            )
+        )
+    except Exception as e:
+        logger.warning(f"[user={user}] Failed to persist rate limit request: {e}")
+
+
 async def _record_refusal(request: "ChatRequest", user: str | None, outcome: str) -> None:
     """Leave a zero-cost chat_turn_metrics row for a request refused before its turn began.
 
@@ -1035,6 +1069,8 @@ async def stream_chat(
             detail=f"Rate limit exceeded ({limit_reason}).",
             headers={"Retry-After": str(retry_after)},
         )
+
+    await _persist_admitted_request(user)
 
     # enforce per-message size limits before any model call
     try:

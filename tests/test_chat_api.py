@@ -30,7 +30,7 @@ def _fresh_rate_limit_window():
     """Every test starts with an empty rate-limit window.
 
     The counter is process-global and every /chat/v1/chat post in this file shares
-    user=anonymous, so without this the file is one test away from its 20/hour default at
+    user=anonymous, so without this the file is one test away from its hourly default at
     all times — and the request that tips it over fails a LATER, unrelated test with a 429.
     No test here exercises the limit itself; it is incidental state, so it is reset.
     """
@@ -358,6 +358,24 @@ class TestChatEndpoint:
             "m-refused",
         )
         assert fields["cost_usd"] == 0.0
+
+    def test_an_admitted_request_is_persisted_and_a_refused_one_is_not(
+        self, test_client, monkeypatch, rate_limiter_off_disk
+    ):
+        from genetics_mcp_server import chat_api
+
+        monkeypatch.setattr(chat_api, "_persist_admitted_request", rate_limiter_off_disk)
+        body = {"messages": [{"role": "user", "content": "x" * 50001}], "secret": True}
+        with patch("genetics_mcp_server.chat_api.get_chat_history_db") as get_db:
+            # past the limiter, then refused for size: the limiter counted it
+            assert test_client.post("/chat/v1/chat", json=body).status_code == 413
+            record = get_db.return_value.record_rate_limit_request
+            assert record.call_args.args[0] == "anonymous"
+            assert record.call_count == 1
+
+            monkeypatch.setattr(rate_limit, "_max_per_hour", 0)
+            assert test_client.post("/chat/v1/chat", json=body).status_code == 429
+            assert record.call_count == 1
 
     def test_rate_limit_refusal_says_when_it_lifts_and_is_recorded(self, test_client, monkeypatch):
         monkeypatch.setattr(rate_limit, "_max_per_hour", 0)

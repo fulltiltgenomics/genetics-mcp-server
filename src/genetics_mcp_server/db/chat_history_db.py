@@ -363,6 +363,20 @@ class ChatHistoryDB(ThreadLocalDB):
         # 'rate_limited' and 'too_large' are requests chat_api refused before a turn
         # began: all-zero rows that exist so a saved user message with no reply can be
         # told from a turn that died.
+        # one row per request the per-user rate limiter admitted, so its windows survive a
+        # restart. Deliberately nothing but who and when: a secret chat's request is
+        # counted here too, and a session or message id would say which conversation.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS rate_limit_requests (
+                user_id TEXT NOT NULL,
+                ts REAL NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_rate_limit_requests_ts
+            ON rate_limit_requests(ts)
+        """)
+
         cursor.execute(f"CREATE TABLE IF NOT EXISTS chat_turn_metrics ({_TURN_METRICS_COLUMNS})")
         self._relax_turn_metrics_columns(cursor)
 
@@ -1728,6 +1742,29 @@ class ChatHistoryDB(ThreadLocalDB):
             }
             for row in cursor.fetchall()
         ]
+
+    def record_rate_limit_request(self, user_id: str, ts: float, keep_seconds: float) -> None:
+        """Persist one admitted request and drop the rows no window can still reach."""
+        conn = self._conn
+        self._discard_stale_transaction(conn)
+        try:
+            conn.execute(
+                "INSERT INTO rate_limit_requests (user_id, ts) VALUES (?, ?)", (user_id, ts)
+            )
+            conn.execute("DELETE FROM rate_limit_requests WHERE ts <= ?", (ts - keep_seconds,))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def load_rate_limit_requests(self, since: float) -> dict[str, list[float]]:
+        """Request times per user, for the limiter to restore its windows from."""
+        requests: dict[str, list[float]] = {}
+        for user_id, ts in self._conn.execute(
+            "SELECT user_id, ts FROM rate_limit_requests WHERE ts > ? ORDER BY ts", (since,)
+        ):
+            requests.setdefault(user_id, []).append(ts)
+        return requests
 
     def record_turn_metrics(
         self,

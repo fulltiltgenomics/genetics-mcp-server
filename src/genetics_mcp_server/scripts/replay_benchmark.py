@@ -2306,7 +2306,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"\nABORTED: the chat service is rate-limiting this run.\n  {exc}\n\n"
             f"This plan needs {turns_needed} requests; the service's default is "
-            "RATE_LIMIT_PER_HOUR=20, RATE_LIMIT_PER_DAY=40 and RATE_LIMIT_PER_WEEK=100, all "
+            "RATE_LIMIT_PER_HOUR=40, RATE_LIMIT_PER_DAY=100 and RATE_LIMIT_PER_WEEK=300, all "
             "counted per user. A "
             "run that hits this does not fail cleanly — the turns already replayed keep "
             "their cost while their later turns cascade to not_attempted, so the report "
