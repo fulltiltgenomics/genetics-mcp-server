@@ -34,6 +34,8 @@ Partitioned on `chr`: a literal `chr = <n>` predicate is what keeps a query unde
 | `quantile_rank` | `FLOAT64` | Effect-strength rank (how strongly the variant is predicted to act) |
 | `is_significant` | `BOOL` | Whether the predicted effect passes the model's significance threshold |
 | `version` | `STRING` | Data release version |
+| `cell_type_name` | `STRING` | Readable name of cell_type where it is a cluster number or an abbreviation (e.g. corces_2020.Cluster24 is Microglia, ITL23 is Intratelencephalic projecting neurons, cortical layer 2/3). NULL where cell_type is readable as it stands or has no published name; display COALESCE(cell_type_name, cell_type). One value is not a cell type: Doublets (corces_2020.Cluster18), which its authors excluded |
+| `cell_type_context` | `STRING` | Tissue the cell type was sampled from (e.g. adult brain, fetal heart, adult heart left ventricle). NULL wherever cell_type_name is |
 | `resource` | `STRING` | Data source identifier (lowercase). Always filter by this column, not dataset |
 
 ## Columns with a small, enumerable set of values
