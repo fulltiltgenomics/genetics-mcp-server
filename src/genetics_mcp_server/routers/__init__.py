@@ -6,6 +6,7 @@ from .api_tokens import router as api_tokens_router
 from .broker_provisioning import router as broker_provisioning_router
 from .chat_history import router as chat_history_router
 from .llm_config import router as llm_config_router
+from .wrapped import router as wrapped_router
 
 __all__ = [
     "access_grants_router",
@@ -14,4 +15,5 @@ __all__ = [
     "broker_provisioning_router",
     "chat_history_router",
     "llm_config_router",
+    "wrapped_router",
 ]

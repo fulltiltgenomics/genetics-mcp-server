@@ -78,6 +78,7 @@ from genetics_mcp_server.routers import (
     broker_provisioning_router,
     chat_history_router,
     llm_config_router,
+    wrapped_router,
 )
 from genetics_mcp_server.tools import TOOL_DEFINITIONS
 from genetics_mcp_server.tools.definitions import (
@@ -520,6 +521,7 @@ app.add_middleware(
 app.include_router(api_tokens_router, prefix="/chat/v1", tags=["api-tokens"])
 app.include_router(chat_history_router, prefix="/chat/v1", tags=["chat-history"])
 app.include_router(llm_config_router, prefix="/chat/v1", tags=["llm-config"])
+app.include_router(wrapped_router, prefix="/chat/v1", tags=["wrapped"])
 
 app.include_router(admin_router, prefix="/chat/v1", tags=["admin"])
 app.include_router(access_grants_router, prefix="/chat/v1", tags=["access-grants"])

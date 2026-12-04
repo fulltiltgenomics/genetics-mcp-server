@@ -377,6 +377,19 @@ class ChatHistoryDB(ThreadLocalDB):
             ON rate_limit_requests(ts)
         """)
 
+        # a per-user year-in-review written by hand with scripts/wrapped.py. A row is also
+        # what turns the front-page section on for that user, so who sees it lives here and
+        # not in config that ships with the image
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_wrapped (
+                user_id TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                content_json TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, year)
+            )
+        """)
+
         cursor.execute(f"CREATE TABLE IF NOT EXISTS chat_turn_metrics ({_TURN_METRICS_COLUMNS})")
         self._relax_turn_metrics_columns(cursor)
 
@@ -1756,6 +1769,38 @@ class ChatHistoryDB(ThreadLocalDB):
         except Exception:
             conn.rollback()
             raise
+
+    def get_wrapped(self, user_id: str) -> tuple[int, dict] | None:
+        """The user's most recent year-in-review as (year, content), or None."""
+        row = self._conn.execute(
+            "SELECT year, content_json FROM user_wrapped WHERE user_id = ? "
+            "ORDER BY year DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
+    def set_wrapped(self, user_id: str, year: int, content: dict) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO user_wrapped (user_id, year, content_json) VALUES (?, ?, ?)",
+            (user_id, year, json.dumps(content)),
+        )
+        self._conn.commit()
+
+    def delete_wrapped(self, user_id: str, year: int) -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM user_wrapped WHERE user_id = ? AND year = ?", (user_id, year)
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def list_wrapped(self) -> list[tuple[str, int, str]]:
+        """(user_id, year, created_at) for every stored year-in-review."""
+        return [
+            tuple(row)
+            for row in self._conn.execute(
+                "SELECT user_id, year, created_at FROM user_wrapped ORDER BY year, user_id"
+            )
+        ]
 
     def load_rate_limit_requests(self, since: float) -> dict[str, list[float]]:
         """Request times per user, for the limiter to restore its windows from."""
