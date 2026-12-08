@@ -13,17 +13,20 @@ the answer with no error. Match the trait and the cell type as well: cc.cs_id = 
 cc.dataset = t.dataset1 AND cc.trait_original = t.trait1_original AND cc.cell_type IS NOT
 DISTINCT FROM t.cell_type1, and symmetrically with cs2_id / dataset2 / trait2_original /
 cell_type2. Two things about that join are easy to get wrong. Match on trait_original, NOT
-on trait: for eQTL and sQTL, colocalization_v.trait2 is a gene symbol while this view's
-trait is the molecular feature id, so cc.trait = t.trait2 drops about 94% of eQTL and 99% of
-sQTL sides outright. And compare cell_type with IS NOT DISTINCT FROM rather than =, because
-cell_type is NULL on every GWAS row and a plain equi-join drops all of them. Residual, and
-it runs the opposite way to what you might expect: for a few datasets THIS view's
-trait_original carries a quantification-method suffix (ENSG00000100147|ge, ...|exon,
-...|txrev) that colocalization_v's trait_original omits, so the exact match returns nothing
-for them. On chr22 that is every FinnLiver side and only FinnLiver — 24 of 4,466 eQTL and 4
-of 473 sQTL sides. Comparing the bare id on both sides recovers all of them and over-matches
-nothing (4,466/4,466 eQTL, 473/473 sQTL on chr22, no side matching more than one credible
-set), so when a side comes back empty retry with SPLIT(cc.trait_original, '|')[OFFSET(0)] =
+on trait. For eQTL and sQTL the trait is a gene symbol, and one gene can be several
+molecular features in one credible-set region (its ge, exon and txrev features), so cc.trait
+= t.trait2 matched 7 of 3,571 FinnGen_R14 eQTL sides on chr22 to more than one credible set.
+In the FinnGen_R12 and FinnGen_kanta colocalizations with FinnGen_snRNAseq this view's trait
+is still the Ensembl id, so a trait join finds none of those sides (0 of 1,093 on chr22).
+And compare cell_type with IS NOT DISTINCT FROM rather than =, because cell_type is NULL on
+every GWAS row and a plain equi-join drops all of them. Residual, and it runs the opposite
+way to what you might expect: for a few datasets THIS view's trait_original carries a
+quantification-method suffix (ENSG00000100147|ge, ...|exon, ...|txrev) that
+colocalization_v's trait_original omits, so the exact match returns nothing for them. On
+chr22 that is every FinnLiver side and only FinnLiver — 24 of 4,664 eQTL and 4 of 473 sQTL
+sides. Comparing the bare id on both sides recovers all of them and over-matches nothing
+(4,664/4,664 eQTL, 473/473 sQTL on chr22, no side matching more than one credible set), so
+when a side comes back empty retry with SPLIT(cc.trait_original, '|')[OFFSET(0)] =
 SPLIT(t.trait2_original, '|')[OFFSET(0)] before concluding the credible set is missing.
 DUPLICATE ROWS: (dataset, cs_id, trait_original, cell_type, variant) is not unique here —
 4,443 of 20,050 keys on chr22 (22%) repeat at least one variant, and the repeats are byte-
