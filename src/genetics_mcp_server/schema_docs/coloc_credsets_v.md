@@ -16,8 +16,6 @@ cell_type2. Two things about that join are easy to get wrong. Match on trait_ori
 on trait. For eQTL and sQTL the trait is a gene symbol, and one gene can be several
 molecular features in one credible-set region (its ge, exon and txrev features), so cc.trait
 = t.trait2 matched 7 of 3,571 FinnGen_R14 eQTL sides on chr22 to more than one credible set.
-In the FinnGen_R12 and FinnGen_kanta colocalizations with FinnGen_snRNAseq this view's trait
-is still the Ensembl id, so a trait join finds none of those sides (0 of 1,093 on chr22).
 And compare cell_type with IS NOT DISTINCT FROM rather than =, because cell_type is NULL on
 every GWAS row and a plain equi-join drops all of them. Residual, and it runs the opposite
 way to what you might expect: for a few datasets THIS view's trait_original carries a
