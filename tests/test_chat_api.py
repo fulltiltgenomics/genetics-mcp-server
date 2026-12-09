@@ -2441,7 +2441,9 @@ class TestResolvedPromptVariant:
         )
 
 
-def _image_block(width: int, height: int, fmt: str = "PNG", mode: str = "RGB") -> dict:
+def _image_block(
+    width: int, height: int, fmt: str = "PNG", mode: str = "RGB", media_type: str | None = None
+) -> dict:
     import base64
     import io
 
@@ -2449,7 +2451,7 @@ def _image_block(width: int, height: int, fmt: str = "PNG", mode: str = "RGB") -
 
     out = io.BytesIO()
     Image.new(mode, (width, height)).save(out, fmt)
-    media_type = "image/jpeg" if fmt == "JPEG" else "image/png"
+    media_type = media_type or ("image/jpeg" if fmt == "JPEG" else "image/png")
     return {
         "type": "image",
         "source": {
@@ -2498,15 +2500,38 @@ class TestImageShrinking:
 
         assert _shrink_image_block(block) is block
 
-    def test_undecodable_image_is_left_for_the_provider(self):
+    def test_undecodable_image_is_replaced_by_a_note(self):
+        """The provider answers bytes it cannot read with a 400 that fails the whole turn."""
+        import base64
+
+        from genetics_mcp_server.chat_api import _UNREADABLE_IMAGE_NOTE, _shrink_image_block
+
+        note = {"type": "text", "text": _UNREADABLE_IMAGE_NOTE}
+        for media_type, data in (
+            ("image/png", "x"),
+            ("image/heic", base64.b64encode(b"\x00\x00\x00\x18ftypheic not a real file").decode()),
+        ):
+            block = {
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": data},
+            }
+            assert _shrink_image_block(block) == note
+
+    def test_a_small_image_in_another_format_is_re_encoded_as_png(self):
         from genetics_mcp_server.chat_api import _shrink_image_block
 
-        block = {
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": "x"},
-        }
+        sent = _shrink_image_block(_image_block(800, 600, fmt="BMP", media_type="image/bmp"))
 
-        assert _shrink_image_block(block) is block
+        assert _decoded_size(sent) == ((800, 600), "PNG")
+        assert sent["source"]["media_type"] == "image/png"
+
+    def test_a_wrong_declared_media_type_is_corrected(self):
+        from genetics_mcp_server.chat_api import _shrink_image_block
+
+        block = _image_block(800, 600, fmt="JPEG", media_type="image/png")
+        sent = _shrink_image_block(block)
+
+        assert sent["source"] == {**block["source"], "media_type": "image/jpeg"}
 
     def test_an_empty_image_is_replaced_by_a_note(self):
         """The provider answers a zero-byte image with a 400 that fails the whole turn."""

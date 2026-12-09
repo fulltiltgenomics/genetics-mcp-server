@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
+import httpx
+
 from genetics_mcp_server.tools.executor import (
     INTERNAL_ERROR_MSG,
     ToolExecutor,
@@ -1273,8 +1275,16 @@ class ServerToolExecutor(ToolExecutor):
             data = resp.json()
             records = data.get("resultList", {}).get("result", [])
             return records, int(data.get("hitCount") or len(records))
+        except httpx.TimeoutException as e:
+            # the same degraded outcome as a 5xx: the caller goes on without the metadata
+            logger.warning(
+                f"Literature metadata lookup skipped: Europe PMC did not answer within "
+                f"{timeout:g}s ({type(e).__name__})"
+            )
+            return None
         except Exception as e:
-            logger.warning(f"Literature metadata lookup failed: {e}")
+            # an httpx transport error often has an empty message, so the type is the reason
+            logger.warning(f"Literature metadata lookup failed: {type(e).__name__}: {e}")
             return None
 
     def _index_europepmc_records(self, records: list[dict], by_id: dict[str, dict]) -> None:

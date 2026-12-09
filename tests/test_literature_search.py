@@ -587,6 +587,27 @@ class TestHydrationResolution:
         assert len(calls) == 1
         assert {r["metadata_source"] for r in results} == {"perplexity"}
 
+    @pytest.mark.parametrize(
+        ("exc", "expected"),
+        [
+            (httpx.ReadTimeout(""), "skipped: Europe PMC did not answer within 15s (ReadTimeout)"),
+            (httpx.ReadError(""), "failed: ReadError: "),
+        ],
+    )
+    async def test_a_failed_lookup_logs_its_reason(self, caplog, exc, expected):
+        """httpx transport errors carry no message, so the log line must name the type."""
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            raise exc
+
+        executor = _executor_with_transport(handle)
+        try:
+            with caplog.at_level("WARNING", logger=orchestration.logger.name):
+                assert await executor._europepmc_records("q", 10) is None
+        finally:
+            await executor.close()
+        assert f"Literature metadata lookup {expected}" in caplog.text
+
 
 def _title_page(records: list[dict], hit_count: int | None = None) -> dict:
     return {

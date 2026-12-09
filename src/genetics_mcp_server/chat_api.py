@@ -247,13 +247,28 @@ _MAX_IMAGE_PIXELS = 100_000_000
 # spreadsheet selection does) is how one gets attached. Text in its place lets the turn run
 # and lets the model say what happened.
 _EMPTY_IMAGE_NOTE = "[An attached image was empty (0 bytes) and was not sent.]"
+# the provider accepts these four and answers anything else, or a media type that does not
+# match the bytes, with a 400; the browser attaches any image/* file and replays it on every
+# later turn, so one such attachment would otherwise end the conversation
+_PROVIDER_IMAGE_TYPES = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+}
+_UNREADABLE_IMAGE_NOTE = (
+    "[An attached image could not be read and was not sent. "
+    "Supported formats are JPEG, PNG, GIF and WebP.]"
+)
 
 
 def _shrink_image_block(block: dict) -> dict:
-    """Return `block` with its base64 image downscaled to _MAX_IMAGE_EDGE, if it exceeds it.
+    """Return `block` as an image the provider accepts, no larger than _MAX_IMAGE_EDGE.
 
-    An empty image becomes a text block saying so. Any other block this cannot decode is
-    returned unchanged for the provider to judge.
+    An image already within the edge and in an accepted format is passed through, with its
+    declared media type corrected if the bytes say otherwise. A larger one, or one in another
+    format Pillow can decode, is re-encoded. An empty or undecodable image becomes a text
+    block saying so.
     """
     source = block.get("source")
     if not (
@@ -269,8 +284,12 @@ def _shrink_image_block(block: dict) -> dict:
             return {"type": "text", "text": _EMPTY_IMAGE_NOTE}
         with Image.open(io.BytesIO(raw)) as img:
             width, height = img.size
-            if max(width, height) <= _MAX_IMAGE_EDGE:
-                return block
+            fmt = img.format
+            media_type = _PROVIDER_IMAGE_TYPES.get(fmt)
+            if media_type and max(width, height) <= _MAX_IMAGE_EDGE:
+                if source.get("media_type") == media_type:
+                    return block
+                return {**block, "source": {**source, "media_type": media_type}}
             if width * height > _MAX_IMAGE_PIXELS:
                 raise HTTPException(
                     status_code=413,
@@ -279,7 +298,7 @@ def _shrink_image_block(block: dict) -> dict:
                         "smaller or cropped image."
                     ),
                 )
-            is_jpeg = img.format == "JPEG"
+            is_jpeg = fmt == "JPEG"
             img.thumbnail((_MAX_IMAGE_EDGE, _MAX_IMAGE_EDGE))
             out = io.BytesIO()
             if is_jpeg:
@@ -289,9 +308,12 @@ def _shrink_image_block(block: dict) -> dict:
                     img = img.convert("RGBA")
                 img.save(out, "PNG")
     except (ValueError, OSError, Image.DecompressionBombError) as e:
-        logger.warning(f"Could not check an attached image's size, sending it as is: {e}")
-        return block
-    logger.info(f"Downscaled a {width}x{height} attached image to fit {_MAX_IMAGE_EDGE} px")
+        logger.warning(
+            f"Dropped an attached image that could not be read "
+            f"(declared {source.get('media_type')!r}): {type(e).__name__}: {e}"
+        )
+        return {"type": "text", "text": _UNREADABLE_IMAGE_NOTE}
+    logger.info(f"Re-encoded a {width}x{height} {fmt} attached image for the provider")
     return {
         **block,
         "source": {
