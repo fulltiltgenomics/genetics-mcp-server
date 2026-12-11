@@ -35,7 +35,7 @@ Partitioned on `chr`: a literal `chr = <n>` predicate is what keeps a query unde
 | `alt` | `STRING` | Alternative allele |
 | `variant` | `STRING` | Variant identifier as chr:pos:ref:alt. Same format as the variant column in the association views, so it joins directly |
 | `rsids` | `STRING` | dbSNP rsIDs, comma-separated when there are several |
-| `filters` | `STRING` | gnomAD site filters that failed, comma-separated; an empty string when the site passed |
+| `filters` | `STRING` | gnomAD site filters that failed, comma-separated; NULL when the site passed |
 | `AN` | `INT64` | Total allele number in the source the row was taken from |
 | `AF` | `FLOAT64` | Alternative allele frequency across all genetic ancestry groups. This is the alt allele frequency, not the minor allele frequency |
 | `AF_afr` | `FLOAT64` | Alternative allele frequency, African/African American |
