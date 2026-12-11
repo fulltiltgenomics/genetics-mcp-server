@@ -4,20 +4,22 @@
 # gnomad_variant_annotation_v
 
 gnomAD 4.1.1 genomes+exomes sites annotated with VEP 115 / GENCODE 49, one row per variant:
-allele frequency overall and per genetic ancestry group, site filters, rsIDs and per-gene
-VEP consequences. A variant present in both sources keeps the row with the larger AN
-(genome_or_exome says which: 'g' or 'e'). ALWAYS filter on chr, and on pos whenever a
-position or region is known: the table is partitioned by chr and clustered by pos, and it is
-large enough that an unfiltered query exceeds the per-query scan cap. `variant` is a join
-key and an output column, not a cheap filter — look a variant up by chr AND pos, then match
-ref/alt or variant. `consequences` is a typed ARRAY of STRUCTs, one element per distinct
-(gene, consequence terms, canonical, biotype) annotation, so a gene can appear more than
-once: read it with UNNEST(consequences) AS c and c.gene_symbol, c.consequences etc. Each
-struct field is billed separately, so select only the fields the question needs. A variant
-with no annotation has an EMPTY array (never NULL): a comma UNNEST drops it, LEFT JOIN
-UNNEST keeps it. most_severe / gene_most_severe answer most questions without touching the
-array. The results-api variant annotation for source gnomad serves the same data from a
-file, where `consequences` is a JSON string with the same keys rather than a typed array.
+allele frequency overall and per genetic ancestry group, site filters, rsIDs, per-gene VEP
+consequences and two splice predictor scores (spliceai_ds_max, pangolin_largest_ds: model
+PREDICTIONS, one number per variant, NULL where gnomAD has no score). A variant present in
+both sources keeps the row with the larger AN (genome_or_exome says which: 'g' or 'e').
+ALWAYS filter on chr, and on pos whenever a position or region is known: the table is
+partitioned by chr and clustered by pos, and it is large enough that an unfiltered query
+exceeds the per-query scan cap. `variant` is a join key and an output column, not a cheap
+filter — look a variant up by chr AND pos, then match ref/alt or variant. `consequences` is
+a typed ARRAY of STRUCTs, one element per distinct (gene, consequence terms, canonical,
+biotype) annotation, so a gene can appear more than once: read it with UNNEST(consequences)
+AS c and c.gene_symbol, c.consequences etc. Each struct field is billed separately, so
+select only the fields the question needs. A variant with no annotation has an EMPTY array
+(never NULL): a comma UNNEST drops it, LEFT JOIN UNNEST keeps it. most_severe /
+gene_most_severe answer most questions without touching the array. The results-api variant
+annotation for source gnomad serves the same data from a file, where `consequences` is a
+JSON string with the same keys rather than a typed array.
 
 ## Scan pruning
 
@@ -48,6 +50,8 @@ Partitioned on `chr`: a literal `chr = <n>` predicate is what keeps a query unde
 | `most_severe` | `STRING` | Most severe VEP-predicted consequence on a canonical transcript, protein-coding genes first; a variant with no canonical transcript falls back to its other transcripts. Not VEP's most_severe_consequence, which is the worst over every transcript. The array in consequences holds every annotation |
 | `gene_most_severe` | `STRING` | Gene of the transcript most_severe was taken from: its gene symbol, or its Ensembl gene id (ENSG...) when the gene has no symbol. NULL when the variant has no transcript annotation |
 | `consequences` | `ARRAY<STRUCT<gene_symbol STRING, gene_id STRING, consequences ARRAY<STRING>, gene_symbol_source STRING, canonical INT64, biotype STRING>>` | VEP annotations in the source's order, one element per distinct gene-level annotation (a gene repeats when its transcripts differ), as ARRAY<STRUCT>: gene_symbol (NULL when the gene has none), gene_id (Ensembl), consequences (ARRAY<STRING> of VEP terms for that gene), gene_symbol_source (e.g. HGNC), canonical (1 when on the gene's canonical transcript, else NULL), biotype. Empty array when the variant has no annotation. Read with UNNEST(consequences) AS c |
+| `spliceai_ds_max` | `FLOAT64` | SpliceAI maximum delta score, 0 to 1: a deep-learning PREDICTION of how strongly the variant alters splicing, not a measurement. gnomAD's summary of the SpliceAI v1.3 masked scores: the largest of acceptor gain, acceptor loss, donor gain and donor loss over every gene the variant lies in, so it names neither the event nor the gene. SpliceAI's authors suggest cutoffs of 0.2 (high recall), 0.5 (recommended) and 0.8 (high precision). NULL means gnomAD has no score for the variant (typically it lies outside every gene), not that it has no effect |
+| `pangolin_largest_ds` | `FLOAT64` | Pangolin delta score of largest magnitude, -1 to 1 with the sign kept: positive is a predicted gain in splice-site usage, negative a loss. A deep-learning PREDICTION, not a measurement. gnomAD's summary over splice gain, splice loss and every gene the variant lies in; only variants inside a gene body were scored. Rank on ABS(pangolin_largest_ds). NULL means gnomAD has no score for the variant, not that it has no effect |
 | `genome_or_exome` | `STRING` | Source of the row's statistics: g (genomes) or e (exomes) |
 | `resource` | `STRING` | Data source identifier, constant 'gnomad' |
 
@@ -97,4 +101,15 @@ WHERE g.chr = 1 AND g.pos BETWEEN 55039447 AND 55064852
   AND c.gene_symbol = 'PCSK9' AND c.canonical = 1
   AND 'missense_variant' IN UNNEST(c.consequences)
 ORDER BY g.pos
+```
+
+### Variants in a region with a predicted splice effect, strongest first. Both scores are model predictions, and NULL is no score, not no effect.
+
+```sql
+SELECT variant, rsids, AF, most_severe, gene_most_severe,
+       spliceai_ds_max, pangolin_largest_ds
+FROM gnomad_variant_annotation_v
+WHERE chr = 1 AND pos BETWEEN 55039447 AND 55064852
+  AND (spliceai_ds_max >= 0.5 OR ABS(pangolin_largest_ds) >= 0.5)
+ORDER BY spliceai_ds_max DESC
 ```

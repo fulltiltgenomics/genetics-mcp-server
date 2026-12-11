@@ -50,7 +50,7 @@ each shows the filters that view expects.
 | `rcnv_segments_v` | Disease-associated rare-CNV segments |
 | `rcnv_window_associations_v` | Sliding-window rare-CNV associations |
 | `variant_annotation_v` | Per-variant annotation, rsIDs, FinnGen frequencies |
-| `gnomad_variant_annotation_v` | gnomAD per-variant frequencies by ancestry group and VEP annotation |
+| `gnomad_variant_annotation_v` | gnomAD per-variant frequencies by ancestry group, VEP annotation and SpliceAI/Pangolin splice scores |
 | `gnomad_mpc_v` | gnomAD MPC missense deleteriousness score for every possible missense SNV |
 | `gnomad_missense_constraint_regions_v` | gnomAD regional missense constraint: per-transcript regions with observed and expected missense counts |
 | `peak_to_gene_v` | Peak-to-gene links (makes caQTL gene-based) |

@@ -2097,7 +2097,7 @@ Use this tool when:
 Query by exactly ONE of: a single variant, a genomic region, or a gene name.
 For batch lookups of multiple specific variants, use the 'variants' parameter instead.
 
-Returns (source=finngen): variant ID, chromosome, position, ref/alt alleles, allele frequency (AF), alt allele counts carried in heterozygotes and in homozygotes (AC_Het, AC_Hom: a homozygote contributes 2, so homozygous individuals = AC_Hom / 2), most severe consequence, gene for most severe consequence, rsID, and exome/genome enrichment values. source=gnomad returns a different row: per-ancestry-group AF_* columns, AN, filters, rsids and consequences, with no counts or enrichment; `consequences` is a JSON string (`NA` when the variant has no annotation) with the same keys as the typed array in the `gnomad_variant_annotation_v` view, which is the route for joins and bulk questions over the same data. Every value arrives as a string on both sources. `version` in the result is the release of the source the rows come from.""",
+Returns (source=finngen): variant ID, chromosome, position, ref/alt alleles, allele frequency (AF), alt allele counts carried in heterozygotes and in homozygotes (AC_Het, AC_Hom: a homozygote contributes 2, so homozygous individuals = AC_Hom / 2), most severe consequence, gene for most severe consequence, rsID, and exome/genome enrichment values. source=gnomad returns a different row: per-ancestry-group AF_* columns, AN, filters, rsids, consequences and gnomAD's two splice predictions (`spliceai_ds_max`, 0 to 1, and `pangolin_largest_ds`, -1 to 1 with negative a predicted splice loss: one summary number per variant over every splice event and gene, a model prediction, `NA` where gnomAD has no score, which is not a score of zero), with no counts or enrichment; `consequences` is a JSON string (`NA` when the variant has no annotation) with the same keys as the typed array in the `gnomad_variant_annotation_v` view, which is the route for joins and bulk questions over the same data. Every value arrives as a string on both sources. `version` in the result is the release of the source the rows come from.""",
         "parameters": {
             "variant": {
                 "type": "string",
@@ -2137,6 +2137,7 @@ Use this tool when:
 Do NOT use this tool for:
 - Population allele frequencies → use get_variant_annotations with source='gnomad' (or the gnomad_variant_annotation_v view for a list of variants) instead
 - Gene constraint scores (pLI, LOEUF) → use gnomAD MCP get_gene instead
+- SpliceAI or Pangolin splice predictions → use get_variant_annotations with source='gnomad' (or the gnomad_variant_annotation_v view for a list of variants) instead
 - FinnGen-specific annotations (AF, consequence, enrichment) → use get_variant_annotations instead
 - CADD for a non-coding variant or an indel → use gnomAD MCP get_variant_details instead. The scores here come from dbNSFP, which covers only missense, nonsense and splice-site SNVs, so for anything else `cadd` and `functional_predictions` are simply absent — that is "not covered here", never "no score exists"
 - Cancer annotations (COSMIC, CIViC) → not available: this tool queries GRCh38, where myvariant.info does not index them
