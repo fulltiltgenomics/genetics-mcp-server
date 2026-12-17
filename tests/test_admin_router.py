@@ -220,6 +220,27 @@ class TestAdminSessions:
             assert s["preview"] is not None
             assert "Hello from" in s["preview"]
 
+    def test_listing_sessions_never_loads_their_messages(self, admin_client, seeded_db):
+        """The admin page lists every session at once, so one get_messages per session reads
+        the whole database with every stored tool result in it."""
+        with patch.object(ChatHistoryDB, "get_messages", side_effect=AssertionError):
+            response = admin_client.get("/chat/v1/admin/sessions?limit=100000")
+        assert response.status_code == 200
+        assert len(response.json()["sessions"]) == 3
+
+    def test_message_summaries_are_answered_from_indexes(self, seeded_db):
+        statements = []
+        seeded_db._conn.set_trace_callback(statements.append)
+        seeded_db.get_message_counts()
+        seeded_db.get_latest_instruction_set_ids()
+        seeded_db._conn.set_trace_callback(None)
+        selects = [q for q in statements if "FROM chat_messages" in q]
+        assert len(selects) == 2
+        for q in selects:
+            plan = [r["detail"] for r in seeded_db._conn.execute(f"EXPLAIN QUERY PLAN {q}")]
+            reads = [step for step in plan if step.startswith(("SCAN", "SEARCH"))]
+            assert len(reads) == 1 and "COVERING INDEX" in reads[0], plan
+
 
 class TestAdminSessionDetail:
     def test_get_session_detail(self, admin_client, seeded_db):
@@ -306,6 +327,7 @@ class TestAdminCostAnalytics:
         assert data["period"] == "week"
         assert len(data["daily"]) == 1
         assert data["daily"][0]["usd"] == pytest.approx(1.8)
+        assert data["lead_in"] == []
 
         by_user = {u["user"]: u for u in data["users"]}
         assert [u["user"] for u in data["users"]] == [
@@ -481,15 +503,38 @@ class TestAdminDBMethods:
         assert seeded_db.get_session_any_user("nonexistent") is None
 
     def test_get_usage_analytics(self, seeded_db):
-        data = seeded_db.get_usage_analytics("week")
+        data = seeded_db.get_usage_analytics("week")["data"]
         assert len(data) >= 1
         assert data[0]["unique_users"] == 2
         assert data[0]["conversations"] == 3
 
     def test_get_usage_analytics_periods(self, seeded_db):
         for period in ("week", "month", "year"):
-            data = seeded_db.get_usage_analytics(period)
-            assert isinstance(data, list)
+            assert isinstance(seeded_db.get_usage_analytics(period)["data"], list)
+
+    def test_usage_lead_in_is_empty_without_earlier_history(self, seeded_db):
+        """Days before anything was recorded are unknown, not zero."""
+        assert seeded_db.get_usage_analytics("week")["lead_in"] == []
+
+    def test_usage_lead_in_is_the_six_days_before_the_window_zero_filled(self, seeded_db):
+        conn = seeded_db._conn
+        first, second, third = [s.id for s in seeded_db.list_all_sessions()[0]]
+        for session_id, age in ((first, 9), (second, 40)):
+            conn.execute(
+                "UPDATE chat_sessions SET created_at = datetime('now', ?) WHERE id = ?",
+                (f"-{age} days", session_id),
+            )
+        conn.commit()
+
+        result = seeded_db.get_usage_analytics("week")
+        expected_dates = [
+            conn.execute("SELECT date('now', ?)", (f"-{n} days",)).fetchone()[0]
+            for n in range(13, 7, -1)
+        ]
+        assert [d["date"] for d in result["lead_in"]] == expected_dates
+        assert [d["conversations"] for d in result["lead_in"]] == [0, 0, 0, 0, 1, 0]
+        # the window itself is unchanged by the wider read
+        assert [d["conversations"] for d in result["data"]] == [1]
 
     def test_list_all_sessions_default_filters_unset(self, seeded_db):
         """New analysis filter params default to None and don't drop rows."""

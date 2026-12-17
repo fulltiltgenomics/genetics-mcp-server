@@ -10,7 +10,7 @@ import sqlite3
 import uuid
 from collections import defaultdict as dd
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .singleton import ThreadLocalDB
 
@@ -45,6 +45,8 @@ _TURN_METRICS_COLUMNS = """
 
 # how far back each admin analytics period reaches; shared by the usage and cost queries
 _ANALYTICS_PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
+# days before a window that a trailing 7-day average of its first day reaches back to
+_LEAD_IN_DAYS = 6
 
 
 @dataclass
@@ -219,6 +221,14 @@ class ChatHistoryDB(ThreadLocalDB):
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN instruction_set_id TEXT")
         if "verbosity" not in columns:
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN verbosity TEXT")
+        # covers get_latest_instruction_set_ids. The column sits behind content_json and
+        # tool_results_json in the row, so reading it from the table walks all of their overflow
+        # pages, which is nearly the whole database file
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_instruction_set
+            ON chat_messages(session_id, created_at, instruction_set_id)
+            WHERE instruction_set_id IS NOT NULL
+        """)
 
         # migrations: add columns to chat_sessions if they don't exist
         cursor.execute("PRAGMA table_info(chat_sessions)")
@@ -1216,6 +1226,40 @@ class ChatHistoryDB(ThreadLocalDB):
         )
         return {row["session_id"]: row["usd"] for row in cursor.fetchall()}
 
+    def get_message_counts(self) -> dict[str, int]:
+        """Number of messages in every session that has any, keyed by session id.
+
+        Answered from the session index alone: counting through get_messages would load every
+        stored tool result, which is what made the unpaged admin list take seconds.
+        """
+        conn = self._conn
+        self._discard_stale_transaction(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT session_id, COUNT(*) AS n FROM chat_messages GROUP BY session_id")
+        return {row["session_id"]: row["n"] for row in cursor.fetchall()}
+
+    def get_latest_instruction_set_ids(self) -> dict[str, str]:
+        """Instruction set id on the last message that recorded one, keyed by session id.
+
+        The selector can move mid-conversation, so the newest one is what was in force when the
+        session ended. Sessions where no message recorded a set are absent.
+        """
+        conn = self._conn
+        self._discard_stale_transaction(conn)
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT session_id, instruction_set_id
+            -- pinned: left to itself the planner prefers the wider session index, which does
+            -- not hold the column and so reads every message
+            FROM chat_messages INDEXED BY idx_chat_messages_instruction_set
+            WHERE instruction_set_id IS NOT NULL AND instruction_set_id != ''
+            ORDER BY session_id, created_at, rowid
+            """
+        )
+        # later rows overwrite earlier ones, leaving the last
+        return {row["session_id"]: row["instruction_set_id"] for row in cursor.fetchall()}
+
     def get_first_user_message(self, session_id: str) -> str | None:
         """Get the first user message content for preview."""
         conn = self._conn
@@ -1591,8 +1635,30 @@ class ChatHistoryDB(ThreadLocalDB):
             shared=False,
         )
 
-    def get_usage_analytics(self, period: str = "week") -> list[dict]:
-        """Get daily unique users and conversation counts for the given period.
+    @staticmethod
+    def _split_lead_in(
+        cursor: sqlite3.Cursor, table: str, days: int, rows: list[dict], zero: dict
+    ) -> tuple[list[dict], list[dict]]:
+        """Split daily rows reaching _LEAD_IN_DAYS before the window into (lead_in, in_window).
+
+        The lead-in is what a trailing average needs to be right from the window's first day. It
+        is zero-filled, because a quiet day is a real zero to that average, and empty when
+        nothing was recorded before the window, because those days are not.
+        """
+        cursor.execute("SELECT date('now', ?) AS start", (f"-{days} days",))
+        start = cursor.fetchone()["start"]
+        in_window = [r for r in rows if r["date"] >= start]
+        cursor.execute(f"SELECT 1 FROM {table} WHERE created_at < ? LIMIT 1", (start,))
+        if cursor.fetchone() is None:
+            return [], in_window
+        by_date = {r["date"]: r for r in rows}
+        first = date.fromisoformat(start)
+        lead_dates = [(first - timedelta(days=n)).isoformat() for n in range(_LEAD_IN_DAYS, 0, -1)]
+        return [by_date.get(d, {"date": d, **zero}) for d in lead_dates], in_window
+
+    def get_usage_analytics(self, period: str = "week") -> dict:
+        """Daily unique users and conversation counts for the period, as `data`, and the same
+        for the days just before it, as `lead_in` (see _split_lead_in).
 
         period: 'week' (7 days), 'month' (30 days), or 'year' (365 days)
         """
@@ -1610,9 +1676,9 @@ class ChatHistoryDB(ThreadLocalDB):
             GROUP BY date(created_at)
             ORDER BY day ASC
             """,
-            (f"-{days} days",),
+            (f"-{days + _LEAD_IN_DAYS} days",),
         )
-        return [
+        rows = [
             {
                 "date": row["day"],
                 "unique_users": row["unique_users"],
@@ -1620,12 +1686,16 @@ class ChatHistoryDB(ThreadLocalDB):
             }
             for row in cursor.fetchall()
         ]
+        lead_in, data = self._split_lead_in(
+            cursor, "chat_sessions", days, rows, {"unique_users": 0, "conversations": 0}
+        )
+        return {"lead_in": lead_in, "data": data}
 
     def get_cost_analytics(self, period: str = "week") -> dict:
         """LLM spend over the period: per day, and per user next to that user's conversations.
 
         Both halves use the same window, `created_at >= date('now', -N days)`, as
-        get_usage_analytics, so the Usage tab's plot and table agree with the Conversations
+        get_usage_analytics, so the Cost and usage tab's plot and table agree with the Conversations
         tab's plot about which days are in. The two halves count different things on
         purpose: `usd` sums every turn recorded in the window, while `conversations` and
         `avg_messages` describe the sessions *created* in it — a turn taken this week in a
@@ -1650,9 +1720,15 @@ class ChatHistoryDB(ThreadLocalDB):
             GROUP BY day
             ORDER BY day ASC
             """,
-            since,
+            (f"-{days + _LEAD_IN_DAYS} days",),
         )
-        daily = [{"date": row["day"], "usd": row["usd"]} for row in cursor.fetchall()]
+        lead_in, daily = self._split_lead_in(
+            cursor,
+            "chat_turn_metrics",
+            days,
+            [{"date": row["day"], "usd": row["usd"]} for row in cursor.fetchall()],
+            {"usd": 0.0},
+        )
 
         users: dict[str, dict] = {}
 
@@ -1717,6 +1793,7 @@ class ChatHistoryDB(ThreadLocalDB):
             entry(row["user_id"])["usd"] = row["usd"]
 
         return {
+            "lead_in": lead_in,
             "daily": daily,
             "users": sorted(users.values(), key=lambda u: (-u["usd"], u["user"])),
         }

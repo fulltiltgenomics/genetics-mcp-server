@@ -80,6 +80,8 @@ class UsageDataPoint(BaseModel):
 
 class UsageAnalyticsResponse(BaseModel):
     period: str
+    # the days just before the window, for a trailing average; not part of the period
+    lead_in: list[UsageDataPoint] = []
     data: list[UsageDataPoint]
 
 
@@ -101,6 +103,8 @@ class UserUsageRow(BaseModel):
 
 class CostAnalyticsResponse(BaseModel):
     period: str
+    # as in UsageAnalyticsResponse
+    lead_in: list[CostDataPoint] = []
     daily: list[CostDataPoint]
     users: list[UserUsageRow]
 
@@ -193,13 +197,7 @@ async def list_all_sessions(
     # never opens the config database at all
     set_names: dict[tuple[str, str], Optional[str]] = {}
 
-    def resolve_instruction_set_name(user_id: str, session_messages) -> Optional[str]:
-        # the last message that recorded a set wins: the selector can move mid-conversation,
-        # so the newest one is what was actually in force when the session ended
-        set_id = next(
-            (m.instruction_set_id for m in reversed(session_messages) if m.instruction_set_id),
-            None,
-        )
+    def resolve_instruction_set_name(user_id: str, set_id: Optional[str]) -> Optional[str]:
         if set_id is None:
             return None
         key = (user_id, set_id)
@@ -209,15 +207,18 @@ async def list_all_sessions(
             set_names[key] = found.name if found else None
         return set_names[key]
 
+    # never get_messages here: the admin page asks for every session at once, and loading their
+    # messages reads the whole database while the event loop, and every open chat, waits
     costs = db.get_session_costs()
+    message_counts = db.get_message_counts()
+    set_ids = db.get_latest_instruction_set_ids()
     items = []
     for s in sessions:
         preview = db.get_first_user_message(s.id)
-        messages = db.get_messages(s.id)
         items.append(
             AdminSessionItem(
                 usd=costs.get(s.id),
-                instruction_set_name=resolve_instruction_set_name(s.user_id, messages),
+                instruction_set_name=resolve_instruction_set_name(s.user_id, set_ids.get(s.id)),
                 id=s.id,
                 user_id=s.user_id,
                 title=s.title,
@@ -226,7 +227,7 @@ async def list_all_sessions(
                 rating=s.rating,
                 comment=s.comment,
                 phenotype_code=s.phenotype_code,
-                message_count=len(messages),
+                message_count=message_counts.get(s.id, 0),
                 preview=preview[:100] if preview else None,
                 disposition=s.disposition,
                 issue_count=s.issue_count,
@@ -291,7 +292,8 @@ async def get_usage_analytics(
     data = db.get_usage_analytics(period)
     return UsageAnalyticsResponse(
         period=period,
-        data=[UsageDataPoint(**d) for d in data],
+        lead_in=[UsageDataPoint(**d) for d in data["lead_in"]],
+        data=[UsageDataPoint(**d) for d in data["data"]],
     )
 
 
@@ -300,7 +302,7 @@ async def get_cost_analytics(
     period: str = "week",
     admin_user: str = Depends(admin_required),
 ):
-    """LLM spend for the Usage tab: USD per day, and per user beside that user's
+    """LLM spend for the Cost and usage tab: USD per day, and per user beside that user's
     conversation count and mean messages per conversation, all over the same window."""
     if period not in ("week", "month", "year"):
         raise HTTPException(status_code=400, detail="period must be 'week', 'month', or 'year'")
@@ -308,6 +310,7 @@ async def get_cost_analytics(
     data = get_chat_history_db().get_cost_analytics(period)
     return CostAnalyticsResponse(
         period=period,
+        lead_in=[CostDataPoint(**d) for d in data["lead_in"]],
         daily=[CostDataPoint(**d) for d in data["daily"]],
         users=[UserUsageRow(**u) for u in data["users"]],
     )
