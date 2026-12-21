@@ -62,3 +62,7 @@ each shows the filters that view expects.
 | `cellxgene_datasets_v` | CELLxGENE dataset versions in the loaded release, with citations |
 | `cellxgene_measured_genes_v` | Which genes each CELLxGENE dataset measured |
 | `missense_residue_v` | Possible missense variants mapped to the protein residue they change |
+| `ccre_v` | ENCODE cCRE registry V4: element class, per-biosample activity, TF ChIP-seq binding |
+| `ccre_gene_links_v` | ENCODE-rE2G predicted enhancer-gene links per cCRE and gene, over biosamples |
+| `encode_biosamples_v` | ENCODE annotation sets (biosamples) behind ccre_v.activity and ccre_gene_links_v.biosamples |
+| `tf_motif_sites_v` | JASPAR 2026 motif sites inside ENCODE ChIP-seq peaks of the same factor |

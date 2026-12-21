@@ -31,7 +31,7 @@ Partitioned on `chr`: a literal `chr = <n>` predicate is what keeps a query unde
 | `n_cells` | `INT64` | Number of cells supporting the peak (single-cell assays) |
 | `cell_ontology_id` | `STRING` | Cell Ontology (CL) identifier where available |
 | `uberon_id` | `STRING` | UBERON anatomy identifier where available |
-| `target_gene` | `STRING` | Linked target gene symbol(s), comma-separated, for cCRE->gene links. Only li_brain_atac rows carry any; NULL on every other resource, whose gene links are not loaded. For peak-to-gene links use peak_to_gene_v. |
+| `target_gene` | `STRING` | Linked target gene symbol(s), comma-separated, for element-to-gene links. Only li_brain_atac rows carry any; NULL on every other resource, whose gene links are not loaded. For peak-to-gene links use peak_to_gene_v. |
 | `target_gene_id` | `STRING` | Linked target Ensembl gene ID. NULL on every row: no loaded resource supplies ids |
 | `version` | `STRING` | Data release version |
 | `cell_type_name` | `STRING` | Readable name of cell_type where it is a cluster number or an abbreviation (e.g. corces_2020.Cluster24 is Microglia, ITL23 is Intratelencephalic projecting neurons, cortical layer 2/3). NULL where cell_type is readable as it stands or has no published name; display COALESCE(cell_type_name, cell_type). One value is not a cell type: Doublets (corces_2020.Cluster18), which its authors excluded |
