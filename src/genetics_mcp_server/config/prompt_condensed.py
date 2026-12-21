@@ -41,6 +41,8 @@ Three things were done to it, and only the first is compression:
 Generated from the review that produced it; edit the blocks here, not a copy elsewhere.
 """
 
+from collections.abc import Callable
+
 from genetics_mcp_server import schema_docs
 from genetics_mcp_server.config.prompt_blocks import (
     _Block,
@@ -64,6 +66,60 @@ _PHENOTYPE_PC_SECTION = """
 
 Served as {pcs}: GWAS and SuSiE fine-mapping of principal components (`PPC1`, `PPC2`, ...) of the binary individuals x core endpoints matrix (R `prcomp()`, centred, not scaled, so prevalent endpoints dominate; scores inverse-rank normalised; full cohort). **Only on request**: a PC is an axis through all endpoints, not a disease, so these are hidden from `search_phenotypes` and `list_datasets` unless called with the resource, returned by a variant, gene or region credible-set query only when the resource is named, and absent from BigQuery and colocalization. Use them only when the user explicitly asks about the phenotype PCs or phenotype PCA; never for a general question about a disease, variant or locus, never beside release results as if a PC were a diagnosis, and always named as a phenotype-PC GWAS. `beta` is in SDs of the normalised score and ITS SIGN IS ARBITRARY (no "risk" or "protective"; compare directions within one PC only). No endpoint loadings are served: what a PC represents can only be inferred from its loci, and must be called an inference. Summary statistics need the resource and its data type; the component list and sample size come from the resource's metadata.
 """
+
+
+# shared with the `legacy` tuple, so the hub is one prose surface rather than two
+ENCODE_HUB_SECTION = """
+### ENCODE Regulatory Hub
+
+`ccre_v`, `ccre_gene_links_v`, `encode_biosamples_v` and `tf_motif_sites_v` are a genome-wide catalogue of ENCODE candidate cis-regulatory elements (cCREs): what an element is, where it is active, which genes it is predicted to regulate, which TFs bind it — cCRE class and activity across ~1,700 biosamples, enhancer–gene predictions across ~1,460. `open_chromatin_v` and `peak_to_gene_v` are specific single-cell atlases. Allelic effect comes from the allelic readouts above, never from the hub: a variant inside an element is not evidence that the variant changes its activity.
+
+- **Measured**: cCRE class and activity, TF ChIP-seq binding. **Predicted**: ENCODE-rE2G enhancer–gene links and JASPAR motif matches
+- Which class labels a biosample can assign depends on its assays, and most have partial data: no enhancer class in a partial-data biosample is not evidence against one, so do not drop them. An element absent from a biosample's `activity` is Unclassified or Low-DNase there, not unmeasured
+- A TF count is distinct biosample terms assayed for that factor; bound in 1 of 1 is not ubiquity
+- Binding is the element's TF list (`ccre_v.tfs`, the tool's `tfs`). A motif site is stored only inside a ChIP-seq peak of the same factor, and fewer than half of the factors have a JASPAR matrix, so no site is not evidence against binding. Stored matches go below the conventional score 400 (p ≤ 1e-4); below it, say the match is weak
+- A self-promoter link (an element at the gene's own promoter) is not enhancer evidence
+- `is_nearest_gene` is relative to rE2G's own gene list, which includes lncRNAs
+"""
+
+ENCODE_HUB_TOOLS_RULE = """
+`get_regulatory_elements_by_variant` pads the position by 150 bp by default: report `distance_bp` and say when the variant is near rather than inside an element; `min_motif_score` keeps only stronger matches. `get_regulatory_elements_by_gene` excludes self-promoter links by default.
+"""
+
+ENCODE_HUB_SQL_RULE = """
+In SQL on `ccre_v` and `ccre_gene_links_v`, name the columns, never `SELECT *` — the per-biosample arrays are nearly all of the bytes — and give positional lookups a literal `chr`, as on `tf_motif_sites_v`. Unnesting biosamples across elements repeats a set, so count `COUNT(DISTINCT biosample_id)`; a `biosample_id` is an annotation set, not a cell type, so count cell types or tissues by `biosample_term` via `encode_biosamples_v`.
+"""
+
+
+def on_encode_profile(text: str) -> Callable[[], str | None]:
+    """A render that emits `text` only on a profile that serves the hub.
+
+    The tool list cannot gate the science or SQL rules: the views are reached from SQL and
+    scripts too, and a finngen prompt must not name views its dataset does not have.
+    """
+
+    def render() -> str | None:
+        from genetics_mcp_server.config.settings import ENCODE_REGULATORY_PROFILES, get_settings
+
+        return text if get_settings().config_profile in ENCODE_REGULATORY_PROFILES else None
+
+    return render
+
+
+ENCODE_HUB_TOOLS = _fs("get_regulatory_elements_by_variant", "get_regulatory_elements_by_gene")
+
+
+def encode_hub_blocks() -> tuple[_Block, ...]:
+    # the tool rule's text is rendered, so the name gate never sees it: requires_all stands in
+    return (
+        _Block("", render=on_encode_profile(ENCODE_HUB_SECTION)),
+        _Block("", requires_all=ENCODE_HUB_TOOLS, render=on_encode_profile(ENCODE_HUB_TOOLS_RULE)),
+        _Block(
+            "",
+            requires_any=_fs("query_database", "run_analysis"),
+            render=on_encode_profile(ENCODE_HUB_SQL_RULE),
+        ),
+    )
 
 
 _R12_MODEL_SECTION = """
@@ -450,6 +506,7 @@ Whether a variant has *regulatory* function is a different question from its con
 
 Prefer measured readouts (MPRA, caQTL) over in-silico predictions when both exist.
 """),
+    *encode_hub_blocks(),
     # The opt-in is the whole enforcement mechanism — there is no per-user setting and no
     # UI toggle behind it, the user was told plainly that this is persuasion — so this
     # block is the feature, not commentary on it. Condensed from the `legacy` wording;

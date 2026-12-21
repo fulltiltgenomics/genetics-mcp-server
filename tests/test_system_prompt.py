@@ -23,7 +23,7 @@ from genetics_mcp_server.config.defaults import (
     _Block,
     default_system_prompt,
 )
-from genetics_mcp_server.config.settings import Settings
+from genetics_mcp_server.config.settings import ENCODE_REGULATORY_TOOLS, Settings
 from genetics_mcp_server.tools.definitions import (
     all_local_tool_definitions,
     code_execution_requested,
@@ -1525,3 +1525,65 @@ class TestPseudoCredibleSetCaveatIsKeyedOnTheRegistryFlag:
         assert "### Pseudo Credible Sets" in prompt
         assert "tell the user explicitly" in prompt
         assert "`pseudo_credible_sets` flag is true" in prompt
+
+
+@pytest.mark.parametrize("variant", _ALL_VARIANTS)
+class TestEncodeHubIsGatedOnTheProfile:
+    """The hub's guidance follows its tools and views onto the daly profile and nowhere else.
+
+    The science and SQL blocks name no tool, so the tool list cannot keep them off a finngen
+    prompt; only the profile render does, and `tool_names=None` (every block) has to honour it
+    too.
+    """
+
+    # "ENCODE" alone is not a marker: other blocks cite ENCODE as a source. The last two are
+    # one each from the tool and SQL rules, so dropping either block's profile check fails
+    MARKERS = (
+        "Regulatory Hub",
+        "ccre",
+        "cCRE",
+        "rE2G",
+        "JASPAR",
+        "tf_motif",
+        "encode_biosamples",
+        "get_regulatory_elements",
+        "biosample_id",
+    )
+
+    @pytest.fixture
+    def profile(self, monkeypatch):
+        from genetics_mcp_server.config.settings import get_settings
+
+        def set_profile(name):
+            if name is None:
+                monkeypatch.delenv("CONFIG_PROFILE", raising=False)
+            else:
+                monkeypatch.setenv("CONFIG_PROFILE", name)
+            get_settings.cache_clear()
+            # the profile's gate alone: this environment's other flags would also strip the
+            # SQL paths and hide the SQL rule
+            return Settings().disabled_tools & ENCODE_REGULATORY_TOOLS
+
+        yield set_profile
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+    def _prompts(self, disabled, variant):
+        for surface in ("code", "nocode"):
+            names = resolve(surface, subagents=False) - disabled
+            yield default_system_prompt("FinnGenie", tool_names=names, variant=variant)
+        yield default_system_prompt("FinnGenie", tool_names=None, variant=variant)
+
+    @pytest.mark.parametrize("name", ["finngen", None, "unknown"])
+    def test_absent_off_the_daly_profile(self, variant, profile, name):
+        for prompt in self._prompts(profile(name), variant):
+            assert not [m for m in self.MARKERS if m in prompt]
+
+    def test_present_on_daly_with_the_tool_rule_only_where_the_tools_are(self, variant, profile):
+        disabled = profile("daly")
+        code, nocode, every = self._prompts(disabled, variant)
+        for prompt in (code, nocode, every):
+            assert "### ENCODE Regulatory Hub" in prompt
+            assert "COUNT(DISTINCT biosample_id)" in prompt
+        assert "`get_regulatory_elements_by_variant` pads" in nocode
+        assert "`get_regulatory_elements_by_variant` pads" not in code

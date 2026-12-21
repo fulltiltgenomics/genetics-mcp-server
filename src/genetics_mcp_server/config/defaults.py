@@ -42,6 +42,7 @@ from genetics_mcp_server.config.prompt_blocks import (
 from genetics_mcp_server.config.prompt_condensed import (
     CONDENSED_PROMPT_BLOCKS as _CONDENSED_PROMPT_BLOCKS,
 )
+from genetics_mcp_server.config.prompt_condensed import encode_hub_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,7 @@ Prefer measured readouts (MPRA, caQTL) over in-silico predictions when both exis
     _Block(
         "\nReach these through `get_mpra_by_variant` / `get_mpra_by_region` / `get_mpra_by_gene`, `get_variant_effect_by_variant` / `get_variant_effect_by_gene`, and `get_open_chromatin_by_variant` / `get_open_chromatin_by_region` / `get_open_chromatin_by_peak` / `get_open_chromatin_by_gene`.\n"
     ),
+    *encode_hub_blocks(),
     # OPT-IN IS DELIVERED BY THIS TEXT AND BY THE TOOL DESCRIPTION, AND BY NOTHING ELSE.
     # There is no per-user setting, no per-conversation column and no UI toggle: the user
     # was told plainly that this is persuasion rather than enforcement, that the model
