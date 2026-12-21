@@ -87,6 +87,8 @@ _GENETICS_API_TOOLS = frozenset(
         "get_open_chromatin_by_variant",
         "get_peak_to_genes",
         "get_rcnv_associations",
+        "get_regulatory_elements_by_gene",
+        "get_regulatory_elements_by_variant",
         "get_summary_stats",
         "get_summary_stats_by_region",
         "get_variant_annotations",

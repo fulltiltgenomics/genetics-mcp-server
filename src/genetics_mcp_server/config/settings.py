@@ -29,6 +29,18 @@ PROTEIN_STRUCTURE_TOOLS = frozenset(
 )
 
 
+# the gate is the config profile, not the presence of the views: every daly deployment
+# lists these tools and nothing checks that its BigQuery dataset carries the ENCODE views,
+# so on one whose dataset lacks them every call fails with a db-api refusal
+ENCODE_REGULATORY_PROFILES = frozenset({"daly"})
+ENCODE_REGULATORY_TOOLS = frozenset(
+    {
+        "get_regulatory_elements_by_variant",
+        "get_regulatory_elements_by_gene",
+    }
+)
+
+
 @dataclass
 class Settings:
     """Application settings loaded from environment."""
@@ -647,6 +659,8 @@ class Settings:
             disabled.add("get_cell_type_expression")
         if not self.protein_structure_offered:
             disabled |= PROTEIN_STRUCTURE_TOOLS
+        if self.config_profile not in ENCODE_REGULATORY_PROFILES:
+            disabled |= ENCODE_REGULATORY_TOOLS
         if not self.sandbox_enabled:
             # only run_analysis: list_capabilities and read_artifact are inert without a
             # sandbox rather than broken by it, and neither is a tool the prompt prefers

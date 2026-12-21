@@ -20,7 +20,7 @@
     "profiles": {
       "api": {
         "local": {
-          "count": 72,
+          "count": 74,
           "tools": [
             "analyze_variant_list",
             "compare_alphagenome_with_measured",
@@ -72,6 +72,8 @@
             "get_protein_annotations",
             "get_protein_features_at_variant",
             "get_rcnv_associations",
+            "get_regulatory_elements_by_gene",
+            "get_regulatory_elements_by_variant",
             "get_resource_metadata",
             "get_summary_stats",
             "get_summary_stats_by_region",
@@ -99,7 +101,7 @@
       },
       "bigquery": {
         "local": {
-          "count": 72,
+          "count": 74,
           "tools": [
             "analyze_variant_list",
             "compare_alphagenome_with_measured",
@@ -151,6 +153,8 @@
             "get_protein_annotations",
             "get_protein_features_at_variant",
             "get_rcnv_associations",
+            "get_regulatory_elements_by_gene",
+            "get_regulatory_elements_by_variant",
             "get_resource_metadata",
             "get_summary_stats",
             "get_summary_stats_by_region",
@@ -207,7 +211,7 @@
       },
       "nocode": {
         "local": {
-          "count": 72,
+          "count": 74,
           "tools": [
             "analyze_variant_list",
             "compare_alphagenome_with_measured",
@@ -259,6 +263,8 @@
             "get_protein_annotations",
             "get_protein_features_at_variant",
             "get_rcnv_associations",
+            "get_regulatory_elements_by_gene",
+            "get_regulatory_elements_by_variant",
             "get_resource_metadata",
             "get_summary_stats",
             "get_summary_stats_by_region",
@@ -286,7 +292,7 @@
       },
       "null": {
         "local": {
-          "count": 72,
+          "count": 74,
           "tools": [
             "analyze_variant_list",
             "compare_alphagenome_with_measured",
@@ -338,6 +344,8 @@
             "get_protein_annotations",
             "get_protein_features_at_variant",
             "get_rcnv_associations",
+            "get_regulatory_elements_by_gene",
+            "get_regulatory_elements_by_variant",
             "get_resource_metadata",
             "get_summary_stats",
             "get_summary_stats_by_region",
@@ -365,7 +373,7 @@
       },
       "rag": {
         "local": {
-          "count": 72,
+          "count": 74,
           "tools": [
             "analyze_variant_list",
             "compare_alphagenome_with_measured",
@@ -417,6 +425,8 @@
             "get_protein_annotations",
             "get_protein_features_at_variant",
             "get_rcnv_associations",
+            "get_regulatory_elements_by_gene",
+            "get_regulatory_elements_by_variant",
             "get_resource_metadata",
             "get_summary_stats",
             "get_summary_stats_by_region",
@@ -487,7 +497,7 @@
         ]
       },
       "results": {
-        "count": 49,
+        "count": 51,
         "tools": [
           "analyze_variant_list",
           "get_3d_distance_between_variants",
@@ -532,6 +542,8 @@
           "get_peak_to_genes",
           "get_protein_features_at_variant",
           "get_rcnv_associations",
+          "get_regulatory_elements_by_gene",
+          "get_regulatory_elements_by_variant",
           "get_summary_stats",
           "get_summary_stats_by_region",
           "get_variant_annotations",
@@ -548,7 +560,7 @@
         ]
       }
     },
-    "count": 77
+    "count": 79
   },
   "mcp_server": {
     "deployed_flags_set": {
@@ -586,7 +598,7 @@
       "web_search"
     ],
     "registered_tools": {
-      "count": 56,
+      "count": 58,
       "tools": [
         "analyze_variant_list",
         "get_asm_qtl_by_gene",
@@ -629,6 +641,8 @@
         "get_open_chromatin_by_variant",
         "get_peak_to_genes",
         "get_rcnv_associations",
+        "get_regulatory_elements_by_gene",
+        "get_regulatory_elements_by_variant",
         "get_resource_metadata",
         "get_summary_stats",
         "get_summary_stats_by_region",

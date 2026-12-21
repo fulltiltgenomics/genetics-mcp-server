@@ -622,6 +622,116 @@ A versioned Ensembl id (ENSG....14) is accepted; the version is dropped before t
         },
     },
     {
+        "name": "get_regulatory_elements_by_variant",
+        "group": "results",
+        "sdk_replaceable": True,
+        "description": """Get the ENCODE candidate cis-regulatory elements (cCREs, registry V4, GRCh38) at or near a variant, with what ENCODE says about each: which biosamples it is active in, which genes it is predicted to regulate, which transcription factors bind it, and which motif sites cover the variant itself. Use this for "what regulatory element is this non-coding variant in, and what does it do?". Available on the daly deployments.
+
+Evidence kinds differ, and the answer must say which is which:
+- MEASURED: the cCRE's registry `class` (dELS distal enhancer-like, pELS proximal enhancer-like, PLS promoter-like, CA, CA-CTCF, CA-H3K4me3, CA-TF, TF) and its per-biosample `activity` (DNase / histone / CTCF signal); `tfs`, which is TF ChIP-seq binding.
+- PREDICTED: `linked_genes` are ENCODE-rE2G enhancer-gene predictions (a model, thresholded), not measured contacts or perturbations; `motif_sites` are JASPAR motif matches, kept only where the site lies inside a ChIP-seq peak of the same factor, so a match is a predicted site of a factor that is measured bound there. score is 100 x -log10(match p); 400 (p <= 1e-4) is the conventional match threshold, but stored matches go well below it (to p ~ 0.03), so most returned sites are weaker than that unless `min_motif_score` is raised.
+
+Each element: `ccre_id`, `chr` (X=23), `ccre_start`/`ccre_end` (0-based half-open BED), `class`, `distance_bp` from the variant (0 when inside, otherwise within `padding`); `activity` = `n_active_biosamples` (distinct ENCODE biosamples where the element is anything but Unclassified / Low-DNase) with the top organs, top biosample terms and per-biosample activity classes by count — a summary, not the per-biosample rows; `tfs` = factors with `n_biosamples_bound` of `n_biosamples_tested` biosample terms (most factors were assayed in ONE term, so bound in 1 of 1 is the common case and is NOT evidence of ubiquity; a factor that is absent may never have been assayed in a relevant cell type); `linked_genes` = symbol, ensembl_gene_id, `n_biosamples` (rE2G biosample sets predicting the link), `max_score`, `distance_to_tss`, `is_nearest_gene` (nearest TSS in rE2G's own gene list, which includes lncRNAs), `is_self_promoter` and the top biosample terms by score. Self-promoter links are the gene's own promoter, not enhancer evidence: they are returned but flagged, so say so rather than presenting them as an enhancer target. `motif_sites` are the stored sites covering the variant position with score >= `min_motif_score` (default 0, every stored site), strongest first, with the cCRE each lies in.
+
+`organ` / `biosample` restrict the activity summary and the linked genes to matching biosamples (an element with no activity there is still listed, with n_active_biosamples 0); a biosample can carry several organ labels and `top_organs` counts each, so the same biosamples can appear under more than one organ (e.g. 'bodily fluid' beside 'blood'). An empty `elements` list means no cCRE within `padding` of the position, not that the region is inert.""",
+        "parameters": {
+            "variant": {
+                "type": "string",
+                "description": "Variant as chr:pos:ref:alt (e.g. '21:44057219:G:A'; X=23). Alternatively give chrom and position.",
+            },
+            "chrom": {
+                "type": "string",
+                "description": "Chromosome (1-22, X or 23, Y or 24), with position, when no variant id is given.",
+            },
+            "position": {
+                "type": "integer",
+                "description": "1-based GRCh38 position, with chrom, when no variant id is given.",
+            },
+            "padding": {
+                "type": "integer",
+                "description": "bp around the position within which a cCRE counts as near (default 150; 0 = only cCREs containing the position).",
+                "default": 150,
+                # executor.py sql_int(padding, minimum=0, maximum=ToolExecutor._ENCODE_MAX_PADDING)
+                "minimum": 0,
+                "maximum": 1000,
+            },
+            "organ": {
+                "type": "string",
+                "description": "Only count biosamples whose ENCODE organ slims include this organ, matched exactly and case-insensitively (e.g. 'blood', 'brain', 'liver', 'heart').",
+            },
+            "biosample": {
+                "type": "string",
+                "description": "Only count biosamples with this ENCODE biosample term, matched exactly and case-insensitively (e.g. 'K562', 'GM12878', 'thoracic aorta').",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum cCREs to return, nearest first (default 20).",
+                "default": 20,
+                "minimum": 1,
+                "maximum": 100,
+            },
+            "max_per_element": {
+                "type": "integer",
+                "description": "Maximum linked genes and bound TFs listed per cCRE (default 15); `n_linked_genes`, `n_tfs` and the *_truncated flags give the totals.",
+                "default": 15,
+                "minimum": 1,
+                "maximum": 1000,
+            },
+            "min_motif_score": {
+                "type": "integer",
+                "description": "Only return motif sites scoring at least this (100 x -log10 p; default 0 = every stored site; 400 = the conventional p <= 1e-4).",
+                "default": 0,
+                # executor.py sql_int(min_motif_score, minimum=0, maximum=ToolExecutor._MOTIF_MAX_SCORE)
+                "minimum": 0,
+                "maximum": 1000,
+            },
+        },
+    },
+    {
+        "name": "get_regulatory_elements_by_gene",
+        "group": "results",
+        "sdk_replaceable": True,
+        "description": """Get the ENCODE cCREs (registry V4, GRCh38) that ENCODE-rE2G predicts to regulate a gene, with in how many biosamples and which. Use this for "which regulatory elements act on this gene, and in which cell types/tissues?". Available on the daly deployments.
+
+The links are PREDICTIONS (rE2G, a thresholded enhancer-gene model), not measured contacts or perturbations; the cCRE `class` is measured. Each row: `ccre_id`, `chr` (X=23), `ccre_start`/`ccre_end` (0-based half-open BED), `class`, `distance_to_tss`, `is_nearest_gene` (the gene's TSS is the nearest to the cCRE in rE2G's own gene list, which includes lncRNAs), `is_self_promoter`, `n_biosamples` (distinct rE2G biosample sets predicting the link, within the organ / biosample filter when one is given), `max_score` and `top_biosamples` (the top biosample terms by score). Ordered by n_biosamples then max_score. Self-promoter links (the gene's own promoter, not enhancer evidence) are left out unless exclude_self_promoter is false, and then flagged. Rows are capped at `limit` (default 50): `total_count` is every matching cCRE and `truncated` says whether the cap cut them. An empty result for a known gene means no thresholded rE2G link (or none in the filtered biosamples); rE2G names some genes by an older symbol: a current symbol whose links are stored under the old one is matched by Ensembl id, and `re2g_symbol` then says which symbol the rows are stored under. For the TFs bound at and activity of one of these cCREs, call get_regulatory_elements_by_variant at its position.""",
+        "parameters": {
+            "gene": {
+                "type": "string",
+                "description": "Gene symbol (e.g. 'IL7R')",
+                "required": True,
+            },
+            "organ": {
+                "type": "string",
+                "description": "Only count rE2G biosample sets whose ENCODE organ slims include this organ, matched exactly and case-insensitively (e.g. 'blood', 'brain', 'liver').",
+            },
+            "biosample": {
+                "type": "string",
+                "description": "Only count rE2G biosample sets with this ENCODE biosample term, matched exactly and case-insensitively (e.g. 'K562', 'GM12878').",
+            },
+            "exclude_self_promoter": {
+                "type": "boolean",
+                "description": "Leave out the gene's own-promoter links (default true).",
+                "default": True,
+            },
+            "min_biosamples": {
+                "type": "integer",
+                "description": "Only cCREs whose link is predicted in at least this many biosample sets (default 1).",
+                "default": 1,
+                # executor.py sql_int(min_biosamples, minimum=1, maximum=100_000)
+                "minimum": 1,
+                "maximum": 100_000,
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum rows to return (default 50). When `truncated` is true, raise this, raise min_biosamples or add a filter.",
+                "default": 50,
+                # executor.py sql_int(limit, minimum=1, maximum=ToolExecutor._MAX_SQL_LIMIT)
+                "minimum": 1,
+                "maximum": 100_000,
+            },
+        },
+    },
+    {
         "name": "get_variant_effect_by_variant",
         "group": "results",
         "sdk_replaceable": True,
@@ -3277,6 +3387,50 @@ def register_mcp_tools(
     ) -> dict:
         """Get the Open4Gene chromatin peaks linked to a gene, per cell type."""
         return await executor.get_gene_to_peaks(gene, resources, gencode_version)
+
+    @_tool()
+    async def get_regulatory_elements_by_variant(
+        variant: str | None = None,
+        chrom: str | None = None,
+        position: int | None = None,
+        padding: Annotated[int, Field(ge=0, le=1000)] = 150,
+        organ: str | None = None,
+        biosample: str | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        max_per_element: Annotated[int, Field(ge=1, le=1000)] = 15,
+        min_motif_score: Annotated[int, Field(ge=0, le=1000)] = 0,
+    ) -> dict:
+        """Get ENCODE cCREs at or near a variant: class, activity summary, rE2G-linked genes, bound TFs, covering motif sites.
+
+        rE2G links and motif matches are predictions; class, activity and TF binding are
+        measured. A TF bound in 1 of 1 tested biosample terms is not ubiquity. Self-promoter
+        links are flagged, not enhancer evidence.
+        """
+        return await executor.get_regulatory_elements_by_variant(
+            variant,
+            chrom,
+            position,
+            padding,
+            organ,
+            biosample,
+            limit,
+            max_per_element,
+            min_motif_score,
+        )
+
+    @_tool()
+    async def get_regulatory_elements_by_gene(
+        gene: str,
+        organ: str | None = None,
+        biosample: str | None = None,
+        exclude_self_promoter: bool = True,
+        min_biosamples: Annotated[int, Field(ge=1, le=100_000)] = 1,
+        limit: Annotated[int, Field(ge=1, le=100_000)] = 50,
+    ) -> dict:
+        """Get the ENCODE cCREs rE2G predicts to regulate a gene. At most `limit` rows (default 50); `total_count` and `truncated` say whether more matched. Links are predictions."""
+        return await executor.get_regulatory_elements_by_gene(
+            gene, organ, biosample, exclude_self_promoter, min_biosamples, limit
+        )
 
     @_tool()
     async def get_variant_effect_by_variant(

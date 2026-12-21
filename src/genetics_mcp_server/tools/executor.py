@@ -2051,6 +2051,426 @@ class ToolExecutor:
             return self._bq_gene_payload(gene, result, f"{gene}_open_chromatin.tsv", with_metadata)
         return result
 
+    # -------------------------------------------------------------------------
+    # ENCODE regulatory hub (ccre_v, ccre_gene_links_v, tf_motif_sites_v)
+    # -------------------------------------------------------------------------
+
+    # cCREs are at most 350 bp wide and motif sites tens of bp, so a clustering-key bound of
+    # that width around the position loses nothing and keeps the read to a few blocks
+    _CCRE_MAX_WIDTH = 350
+    _MOTIF_SITE_MAX_WIDTH = 100
+    _ENCODE_MAX_PADDING = 1000
+    # chr1, the longest GRCh38 chromosome: a larger position cannot be on any of them
+    _GRCH38_MAX_POSITION = 248_956_422
+    # the highest stored motif score (measured on chr21); a floor above it could only ever
+    # return nothing
+    _MOTIF_MAX_SCORE = 1000
+    _ENCODE_TOP_TERMS = 3
+    _ENCODE_TOP_ACTIVITY = 5
+
+    @staticmethod
+    def _encode_chr_pos(
+        variant: str | None, chrom: str | int | None, position: int | None
+    ) -> tuple[int, int]:
+        """Resolve the variant (or chrom + position) to the integer chr and 1-based position.
+
+        The ENCODE tables are partitioned on an INT64 chr, and an unpruned scan of the link
+        table reads every chromosome's biosamples array, so the chromosome must reach the SQL
+        as a validated integer literal rather than as a join or a cast.
+        """
+        if variant:
+            parts = re.split(r"[:_-]", str(variant).strip())
+            if len(parts) not in (2, 4):
+                raise SqlValueError(
+                    f"invalid variant: {variant!r}. Expected chr:pos:ref:alt (e.g. 21:44057219:G:A)"
+                )
+            chrom, position = parts[0], parts[1]
+        if chrom is None or position is None:
+            raise SqlValueError("give either variant (chr:pos:ref:alt) or chrom and position")
+        text = str(chrom).strip().upper().removeprefix("CHR")
+        text = {"X": "23", "Y": "24"}.get(text, text)
+        if not text.isdigit() or not 1 <= int(text) <= 24:
+            raise SqlValueError(f"invalid chromosome: {chrom!r}. Use 1-22, X (23) or Y (24)")
+        try:
+            pos = int(str(position).strip())
+        except ValueError:
+            raise SqlValueError(f"invalid position: {position!r}") from None
+        if not 1 <= pos <= ToolExecutor._GRCH38_MAX_POSITION:
+            raise SqlValueError(
+                f"position must be between 1 and {ToolExecutor._GRCH38_MAX_POSITION} "
+                f"(the longest GRCh38 chromosome), got {pos}"
+            )
+        return int(text), pos
+
+    @staticmethod
+    def _encode_text_literal(value: str, *, name: str) -> str:
+        """Quote a biosample term or organ, which may contain spaces, for an exact match.
+
+        quote_literal's allow-list has no space, and ENCODE terms do ('thoracic aorta'), so
+        this borrows the LIKE pattern's allow-list and drops the wildcards it adds. Real
+        terms also carry an apostrophe ("Peyer's patch"), which is the one character added:
+        it is backslash-escaped, and backslash stays outside the allow-list, so an accepted
+        value cannot turn the escape into a closing quote.
+        """
+        if not isinstance(value, str):
+            raise SqlValueError(f"{name} must be a string, got {type(value).__name__}")
+        text = value.strip()
+        try:
+            quote_like_pattern(text.replace("'", ""), name=name)
+        except SqlValueError:
+            raise SqlValueError(
+                f"invalid {name}: {value!r}. Only letters, digits, spaces, apostrophes and "
+                f"_ . , ( ) : / + - are allowed (max 128 characters)."
+            ) from None
+        escaped = text.replace("'", "\\'")
+        return f"'{escaped}'"
+
+    def _encode_biosample_filter(self, organ: str | None, biosample: str | None) -> str:
+        """`AND ...` predicates on encode_biosamples_v aliased `b`; empty when unfiltered."""
+        clauses = ""
+        if organ:
+            lit = self._encode_text_literal(organ, name="organ")
+            clauses += f" AND LOWER({lit}) IN UNNEST(SPLIT(LOWER(IFNULL(b.organ, '')), ';'))"
+        if biosample:
+            lit = self._encode_text_literal(biosample, name="biosample")
+            clauses += f" AND LOWER(b.biosample_term) = LOWER({lit})"
+        return clauses
+
+    @staticmethod
+    def _encode_json(value: Any) -> list:
+        if not value:
+            return []
+        if isinstance(value, str):
+            return json.loads(value)
+        return list(value)
+
+    def _encode_rows(self, query_result: dict[str, Any]) -> list[dict[str, Any]] | dict[str, Any]:
+        columns, rows, error = self._positional_rows(query_result)
+        if error:
+            return error
+        return [dict(zip(columns, row)) for row in rows]
+
+    def _encode_top_terms_sql(self, source: str, key: str) -> str:
+        """Top biosample terms by score per `key` from CTE `source` (key..., biosample_term, score)."""
+        return (
+            f"SELECT {key}, TO_JSON_STRING(ARRAY_AGG(STRUCT(biosample_term, "
+            f"ROUND(score, 3) AS score) ORDER BY score DESC, biosample_term "
+            f"LIMIT {self._ENCODE_TOP_TERMS})) AS top_biosamples "
+            f"FROM (SELECT {key}, biosample_term, MAX(score) AS score FROM {source} "
+            f"GROUP BY {key}, biosample_term) GROUP BY {key}"
+        )
+
+    def _encode_variant_sql(
+        self,
+        chr_lit: int,
+        pos: int,
+        padding: int,
+        bio_filter: str,
+        limit: int,
+        max_per_element: int,
+        min_motif_score: int = 0,
+    ) -> dict[str, str]:
+        """The three statements behind get_regulatory_elements_by_variant."""
+        lo = pos - self._CCRE_MAX_WIDTH - padding
+        hi = pos + padding
+        # 0-based half-open: a 1-based p is inside when ccre_start < p <= ccre_end, and the
+        # padding widens both sides of that; the BETWEEN is the clustering-key bound
+        near = (
+            f"chr = {chr_lit} AND ccre_start BETWEEN {lo} AND {hi} "
+            f"AND ccre_start - {padding} < {pos} AND {pos} <= ccre_end + {padding}"
+        )
+        top = self._ENCODE_TOP_ACTIVITY
+        elements = (
+            f"WITH c AS ("
+            f"SELECT ccre_id, ccre_start, ccre_end, class, n_tfs, activity, tfs, "
+            f"GREATEST(ccre_start + 1 - {pos}, {pos} - ccre_end, 0) AS distance_bp "
+            f"FROM ccre_v WHERE {near}), "
+            f"a AS (SELECT c.ccre_id, x.biosample_id, x.class AS activity_class, "
+            f"b.biosample_term, b.organ "
+            f"FROM c, UNNEST(c.activity) x "
+            f"JOIN encode_biosamples_v b ON b.biosample_id = x.biosample_id "
+            f"WHERE TRUE{bio_filter}), "
+            f"n AS (SELECT ccre_id, COUNT(DISTINCT biosample_id) AS n_active "
+            f"FROM a GROUP BY ccre_id), "
+            f"o AS (SELECT ccre_id, TO_JSON_STRING(ARRAY_AGG(STRUCT(organ, n_biosamples) "
+            f"ORDER BY n_biosamples DESC, organ LIMIT {top})) AS top_organs "
+            f"FROM (SELECT ccre_id, og AS organ, COUNT(DISTINCT biosample_id) AS n_biosamples "
+            f"FROM a, UNNEST(SPLIT(a.organ, ';')) og GROUP BY ccre_id, og) GROUP BY ccre_id), "
+            f"t AS (SELECT ccre_id, TO_JSON_STRING(ARRAY_AGG(STRUCT(biosample_term, n_biosamples) "
+            f"ORDER BY n_biosamples DESC, biosample_term LIMIT {top})) AS top_biosamples "
+            f"FROM (SELECT ccre_id, biosample_term, COUNT(DISTINCT biosample_id) AS n_biosamples "
+            f"FROM a GROUP BY ccre_id, biosample_term) GROUP BY ccre_id), "
+            f"k AS (SELECT ccre_id, TO_JSON_STRING(ARRAY_AGG(STRUCT(activity_class AS class, "
+            f"n_biosamples) ORDER BY n_biosamples DESC, activity_class)) AS activity_classes "
+            f"FROM (SELECT ccre_id, activity_class, COUNT(DISTINCT biosample_id) AS n_biosamples "
+            f"FROM a GROUP BY ccre_id, activity_class) GROUP BY ccre_id) "
+            f"SELECT c.ccre_id, {chr_lit} AS chr, c.ccre_start, c.ccre_end, c.class, "
+            f"c.distance_bp, IFNULL(n.n_active, 0) AS n_active_biosamples, "
+            f"o.top_organs, t.top_biosamples, k.activity_classes, c.n_tfs, "
+            f"TO_JSON_STRING(ARRAY(SELECT AS STRUCT tf, n_biosamples_bound, n_biosamples_tested "
+            f"FROM UNNEST(c.tfs) ORDER BY n_biosamples_bound DESC, tf "
+            f"LIMIT {max_per_element})) AS tfs "
+            f"FROM c LEFT JOIN n USING (ccre_id) LEFT JOIN o USING (ccre_id) "
+            f"LEFT JOIN t USING (ccre_id) LEFT JOIN k USING (ccre_id) "
+            f"ORDER BY c.distance_bp, c.ccre_start LIMIT {limit}"
+        )
+        links = (
+            f"WITH l AS ("
+            f"SELECT ccre_id, symbol, ensembl_gene_id, distance_to_tss, is_self_promoter, "
+            f"is_nearest_gene, biosamples FROM ccre_gene_links_v WHERE {near}), "
+            f"s AS (SELECT l.ccre_id, l.symbol, x.biosample_id, x.score, b.biosample_term "
+            f"FROM l, UNNEST(l.biosamples) x "
+            f"JOIN encode_biosamples_v b ON b.biosample_id = x.biosample_id "
+            f"WHERE TRUE{bio_filter}), "
+            f"agg AS (SELECT ccre_id, symbol, COUNT(DISTINCT biosample_id) AS n_biosamples, "
+            f"MAX(score) AS max_score FROM s GROUP BY ccre_id, symbol), "
+            f"top AS ({self._encode_top_terms_sql('s', 'ccre_id, symbol')}) "
+            f"SELECT l.ccre_id, l.symbol, l.ensembl_gene_id, l.distance_to_tss, "
+            f"l.is_self_promoter, l.is_nearest_gene, agg.n_biosamples, "
+            f"ROUND(agg.max_score, 3) AS max_score, top.top_biosamples "
+            f"FROM l JOIN agg USING (ccre_id, symbol) JOIN top USING (ccre_id, symbol) "
+            f"ORDER BY l.ccre_id, l.is_self_promoter, agg.n_biosamples DESC, "
+            f"agg.max_score DESC, l.symbol"
+        )
+        motifs = (
+            f"SELECT tf, motif_id, strand, score, site_start, site_end, ccre_id "
+            f"FROM tf_motif_sites_v WHERE chr = {chr_lit} "
+            f"AND site_start BETWEEN {pos - self._MOTIF_SITE_MAX_WIDTH} AND {pos} "
+            f"AND site_start < {pos} AND {pos} <= site_end "
+            f"AND score >= {min_motif_score} "
+            f"ORDER BY score DESC, tf, motif_id"
+        )
+        return {"elements": elements, "links": links, "motifs": motifs}
+
+    async def get_regulatory_elements_by_variant(
+        self,
+        variant: str | None = None,
+        chrom: str | None = None,
+        position: int | None = None,
+        padding: int = 150,
+        organ: str | None = None,
+        biosample: str | None = None,
+        limit: int = 20,
+        max_per_element: int = 15,
+        min_motif_score: int = 0,
+    ) -> dict[str, Any]:
+        """ENCODE cCREs at or near a variant, with activity, rE2G links, bound TFs and motifs.
+
+        Three statements run concurrently — one per table — each carrying the chr literal and
+        summarising its arrays in SQL, so no biosample array is shipped to Python.
+        """
+        try:
+            chr_lit, pos = self._encode_chr_pos(variant, chrom, position)
+            padding = int(
+                sql_int(padding, name="padding", minimum=0, maximum=self._ENCODE_MAX_PADDING)
+            )
+            limit = int(sql_int(limit, name="limit", minimum=1, maximum=100))
+            max_per_element = int(
+                sql_int(max_per_element, name="max_per_element", minimum=1, maximum=1000)
+            )
+            min_motif_score = int(
+                sql_int(
+                    min_motif_score,
+                    name="min_motif_score",
+                    minimum=0,
+                    maximum=self._MOTIF_MAX_SCORE,
+                )
+            )
+            bio_filter = self._encode_biosample_filter(organ, biosample)
+        except SqlValueError as e:
+            return {"success": False, "error": str(e)}
+
+        sql = self._encode_variant_sql(
+            chr_lit, pos, padding, bio_filter, limit, max_per_element, min_motif_score
+        )
+        elements_r, links_r, motifs_r = await asyncio.gather(
+            self.query_database(sql["elements"], max_rows=limit),
+            self.query_database(sql["links"], max_rows=10_000),
+            self.query_database(sql["motifs"], max_rows=1_000),
+        )
+        for r in (elements_r, links_r, motifs_r):
+            if not r.get("success"):
+                return r
+        elements = self._encode_rows(elements_r)
+        links = self._encode_rows(links_r)
+        motifs = self._encode_rows(motifs_r)
+        for shaped in (elements, links, motifs):
+            if isinstance(shaped, dict):
+                return shaped
+
+        by_ccre: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for link in links:
+            link["top_biosamples"] = self._encode_json(link.get("top_biosamples"))
+            by_ccre[link.pop("ccre_id")].append(link)
+        for el in elements:
+            el["activity"] = {
+                "n_active_biosamples": el.pop("n_active_biosamples"),
+                "top_organs": self._encode_json(el.pop("top_organs")),
+                "top_biosamples": self._encode_json(el.pop("top_biosamples")),
+                "classes": self._encode_json(el.pop("activity_classes")),
+            }
+            el["tfs"] = self._encode_json(el.get("tfs"))
+            el["tfs_truncated"] = (el.get("n_tfs") or 0) > len(el["tfs"])
+            genes = by_ccre.get(el["ccre_id"], [])
+            el["n_linked_genes"] = len(genes)
+            el["linked_genes"] = genes[:max_per_element]
+            el["linked_genes_truncated"] = len(genes) > max_per_element
+
+        variant_label = variant.strip() if variant else f"{chr_lit}:{pos}"
+        return {
+            "success": True,
+            "variant": variant_label,
+            "chr": chr_lit,
+            "position": pos,
+            "padding": padding,
+            "filters": {"organ": organ, "biosample": biosample},
+            "min_motif_score": min_motif_score,
+            "total_count": elements_r.get("total_rows", len(elements)),
+            "truncated": bool(elements_r.get("truncated")),
+            "elements": elements,
+            "motif_sites": motifs,
+        }
+
+    async def get_regulatory_elements_by_gene(
+        self,
+        gene: str,
+        organ: str | None = None,
+        biosample: str | None = None,
+        exclude_self_promoter: bool = True,
+        min_biosamples: int = 1,
+        limit: int = 50,
+        with_metadata: bool = False,
+    ) -> dict[str, Any]:
+        """ENCODE cCREs that rE2G predicts to regulate a gene, with the top biosample terms.
+
+        The gene's chromosome is resolved first, so the link query carries a chr literal: a
+        join on the gene table cannot prune the partition. rE2G names some genes by an older
+        symbol than gene_annotations_v does, so either side can miss: a symbol only rE2G
+        knows resolves its chromosome from the link table itself, and a current symbol with
+        no link rows is retried under the symbol rE2G files its Ensembl id under.
+        """
+        try:
+            gene = normalize_literal(gene, name="gene")
+            gene_lit = quote_literal(gene, name="gene")
+            min_sql = sql_int(min_biosamples, name="min_biosamples", minimum=1, maximum=100_000)
+            limit_sql = sql_int(limit, name="limit", minimum=1, maximum=self._MAX_SQL_LIMIT)
+            limit = int(limit_sql)
+            bio_filter = self._encode_biosample_filter(organ, biosample)
+        except SqlValueError as e:
+            return {"success": False, "error": str(e)}
+
+        gene_r = await self.query_database(
+            f"SELECT DISTINCT chr, ensembl_gene_id FROM gene_annotations_v "
+            f"WHERE symbol = {gene_lit} ORDER BY chr",
+            max_rows=10,
+        )
+        if not gene_r.get("success"):
+            return gene_r
+        gene_rows = self._encode_rows(gene_r)
+        if isinstance(gene_rows, dict):
+            return gene_rows
+        chroms = sorted({int(r["chr"]) for r in gene_rows if r.get("chr") is not None})
+        # versions are dropped because rE2G stores bare ids; an id of any other shape is
+        # skipped rather than refused, since it only feeds the fallback
+        ensembl_ids = sorted(
+            {
+                m.group(1)
+                for r in gene_rows
+                if (m := re.fullmatch(r"(ENSG\d+)(?:\.\d+)?", str(r.get("ensembl_gene_id") or "")))
+            }
+        )
+        if not chroms:
+            # the link table's chr and symbol columns only, so the biosamples array is not
+            # read even though no partition can be named yet
+            link_chr_r = await self.query_database(
+                f"SELECT DISTINCT chr FROM ccre_gene_links_v WHERE symbol = {gene_lit} "
+                f"ORDER BY chr",
+                max_rows=10,
+            )
+            if not link_chr_r.get("success"):
+                return link_chr_r
+            chroms = [int(r[0]) for r in link_chr_r.get("rows") or [] if r and r[0] is not None]
+        if not chroms:
+            return {
+                "success": False,
+                "error": f"Not found: gene '{gene}' (use search_genes to resolve an alias)",
+            }
+        chr_pred = (
+            f"chr = {chroms[0]}"
+            if len(chroms) == 1
+            else f"chr IN ({', '.join(str(c) for c in chroms)})"
+        )
+        self_promoter = " AND NOT is_self_promoter" if exclude_self_promoter else ""
+
+        def links_sql(symbol_pred: str) -> str:
+            return (
+                f"WITH l AS ("
+                f"SELECT chr, ccre_id, ccre_start, ccre_end, distance_to_tss, is_self_promoter, "
+                f"is_nearest_gene, biosamples FROM ccre_gene_links_v "
+                f"WHERE {chr_pred} AND {symbol_pred}{self_promoter}), "
+                f"s AS (SELECT l.ccre_id, x.biosample_id, x.score, b.biosample_term "
+                f"FROM l, UNNEST(l.biosamples) x "
+                f"JOIN encode_biosamples_v b ON b.biosample_id = x.biosample_id "
+                f"WHERE TRUE{bio_filter}), "
+                f"agg AS (SELECT ccre_id, COUNT(DISTINCT biosample_id) AS n_biosamples, "
+                f"MAX(score) AS max_score FROM s GROUP BY ccre_id), "
+                f"top AS ({self._encode_top_terms_sql('s', 'ccre_id')}), "
+                f"c AS (SELECT ccre_id, class FROM ccre_v WHERE {chr_pred}) "
+                f"SELECT l.ccre_id, l.chr, l.ccre_start, l.ccre_end, c.class, l.distance_to_tss, "
+                f"l.is_self_promoter, l.is_nearest_gene, agg.n_biosamples, "
+                f"ROUND(agg.max_score, 3) AS max_score, top.top_biosamples "
+                f"FROM l JOIN agg USING (ccre_id) JOIN top USING (ccre_id) "
+                f"LEFT JOIN c USING (ccre_id) "
+                f"WHERE agg.n_biosamples >= {min_sql} "
+                f"ORDER BY agg.n_biosamples DESC, agg.max_score DESC, l.ccre_start "
+                f"LIMIT {limit_sql}"
+            )
+
+        stored_symbols = [gene]
+        result = await self.query_database(links_sql(f"symbol = {gene_lit}"), max_rows=limit)
+        if not result.get("success"):
+            return result
+        if not result.get("rows") and ensembl_ids:
+            ids = quote_literal_list(ensembl_ids, name="ensembl_gene_id")
+            alt_r = await self.query_database(
+                f"SELECT DISTINCT symbol FROM ccre_gene_links_v WHERE {chr_pred} "
+                f"AND ensembl_gene_id IN ({ids}) AND symbol != {gene_lit} ORDER BY symbol",
+                max_rows=10,
+            )
+            if not alt_r.get("success"):
+                return alt_r
+            alt = [r[0] for r in alt_r.get("rows") or [] if r and r[0]]
+            if alt:
+                stored_symbols = alt
+                alt_lits = quote_literal_list(alt, name="symbol")
+                result = await self.query_database(
+                    links_sql(f"symbol IN ({alt_lits})"), max_rows=limit
+                )
+                if not result.get("success"):
+                    return result
+        payload = self._bq_gene_payload(
+            gene, result, f"{gene}_regulatory_elements.tsv", with_metadata
+        )
+        if not payload.get("success"):
+            return payload
+        for row in payload["results"]:
+            row["top_biosamples"] = self._encode_json(row.get("top_biosamples"))
+        extra: dict[str, Any] = {}
+        if stored_symbols != [gene]:
+            extra["re2g_symbol"] = stored_symbols[0] if len(stored_symbols) == 1 else stored_symbols
+            extra["note"] = (
+                f"rE2G stores these links under {', '.join(stored_symbols)}, its symbol for "
+                f"the Ensembl gene {gene} names ({', '.join(ensembl_ids)})"
+            )
+        return {
+            **payload,
+            **extra,
+            "chr": chroms[0] if len(chroms) == 1 else chroms,
+            "filters": {"organ": organ, "biosample": biosample},
+            "exclude_self_promoter": exclude_self_promoter,
+            "min_biosamples": int(min_sql),
+        }
+
     async def get_variant_effect_by_variant(
         self, variant: str, resources: str | None = None
     ) -> dict[str, Any]:
