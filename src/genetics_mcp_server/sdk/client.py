@@ -14,6 +14,7 @@ adds is: exactly-one-of dispatch, `{"success": False}` turned into a raised
 import asyncio
 import functools
 import inspect
+import json
 import logging
 import os
 import re
@@ -87,6 +88,42 @@ def _frame(
         return pl.from_dicts(rows, infer_schema_length=None)
     except Exception:
         return pl.from_dicts(rows, infer_schema_length=None, strict=False)
+
+
+# the column order of each regulatory_elements_by_variant part, so a position with no
+# cCRE still returns a frame a script can filter on
+_CCRE_COLUMNS = ["ccre_id", "chr", "ccre_start", "ccre_end", "class", "distance_bp"]
+_REGULATORY_PARTS = {
+    "genes": [
+        *_CCRE_COLUMNS,
+        "n_active_biosamples",
+        "activity_top_organs",
+        "activity_top_biosamples",
+        "activity_classes",
+        "n_tfs",
+        "n_linked_genes",
+        "symbol",
+        "ensembl_gene_id",
+        "distance_to_tss",
+        "is_self_promoter",
+        "is_nearest_gene",
+        "n_biosamples",
+        "max_score",
+        "top_biosamples",
+    ],
+    "tfs": [*_CCRE_COLUMNS, "n_tfs", "tf", "n_biosamples_bound", "n_biosamples_tested"],
+    "motifs": ["chr", "tf", "motif_id", "strand", "score", "site_start", "site_end", "ccre_id"],
+}
+_LINK_FIELDS = _REGULATORY_PARTS["genes"][_REGULATORY_PARTS["genes"].index("symbol") :]
+
+
+def _json_text(value: Any) -> str:
+    """A summary list as the compact JSON text BigQuery's TO_JSON_STRING writes.
+
+    Kept as text because a list-of-struct column is one `write_csv` refuses; a script that
+    wants the structs back calls `pl.col(name).str.json_decode()`.
+    """
+    return json.dumps(value or [], separators=(",", ":"))
 
 
 def _pairs(row: Any) -> str:
@@ -692,6 +729,174 @@ class GeneticsClient:
         return self._rows(
             await method(value, resources=_csv(resources), gencode_version=gencode_version)
         )
+
+    # the tool's own ceilings: below them the element list or a per-element list could come
+    # back as a prefix, and the method raises rather than hand that back
+    _REGULATORY_MAX_ELEMENTS = 100
+    _REGULATORY_MAX_PER_ELEMENT = 1000
+
+    async def regulatory_elements_by_variant(
+        self,
+        variant: str | None = None,
+        *,
+        chrom: str | int | None = None,
+        position: int | None = None,
+        part: str = "genes",
+        padding: int = 150,
+        organ: str | None = None,
+        biosample: str | None = None,
+        min_motif_score: int = 0,
+    ) -> pl.DataFrame:
+        """ENCODE candidate cis-regulatory elements at or near a variant, as one flat frame.
+
+        Give `variant` ("21:44057219:G:A" or "21:44057219") or `chrom` + `position` (1-based,
+        GRCh38). An element is at the position when `ccre_start < position <= ccre_end`
+        (`ccre_start` is 0-based); `padding` (default 150 bp, 0-1000) widens both sides, and
+        `distance_bp` is 0 inside the element. `organ` / `biosample` restrict only the
+        activity summary and the linked genes' biosample evidence to matching ENCODE
+        biosamples; part "tfs" is NOT filtered, so `n_tfs`, `n_biosamples_bound` and
+        `n_biosamples_tested` count every biosample whatever the filter says.
+
+        `part` picks the rows:
+          "genes"  — one row per (element, linked gene); an element with no linked gene
+                     has one row with null gene columns. Element columns repeat on each
+                     row: `class`,
+                     `n_active_biosamples` (COUNT DISTINCT biosamples where it is active),
+                     `activity_top_organs`, `activity_top_biosamples`, `activity_classes`,
+                     `n_tfs`, `n_linked_genes`. Gene columns: `symbol`, `ensembl_gene_id`,
+                     `distance_to_tss`, `is_self_promoter`, `is_nearest_gene`,
+                     `n_biosamples` (biosamples with a link), `max_score`, `top_biosamples`.
+          "tfs"    — one row per (element, TF bound by ChIP-seq): `tf`, `n_biosamples_bound`,
+                     `n_biosamples_tested`. An element with no bound TF has no row. These
+                     counts are distinct biosample terms assayed for that factor, and a TF
+                     bound in 1 of 1 tested terms is not evidence of ubiquity.
+          "motifs" — one row per TF motif match overlapping the position itself (no
+                     padding): `tf`, `motif_id`, `strand`, `score`, `site_start`,
+                     `site_end`, `ccre_id`; keep `score >= min_motif_score`.
+
+        MEASURED vs PREDICTED: element `class` and activity, and ChIP-seq TF binding, are
+        measured. ENCODE-rE2G gene links and motif matches are PREDICTIONS. Stored motif
+        scores reach below the conventional 400 (p <= 1e-4); pass `min_motif_score=400` to
+        keep only those.
+
+        The `activity_*` and `top_biosamples` columns are summaries computed in SQL, held as
+        JSON text (a list-of-struct column is one `write_csv` refuses); decode one with
+        `pl.col("top_biosamples").str.json_decode()`. For every biosample of a link, use
+        `sql()` on the ENCODE element-to-gene link view with `UNNEST(biosamples)`, a literal `chr`
+        and a `ccre_start` bound, as its schema doc shows.
+
+        Each call reads about 115 MB from BigQuery (measured on chr21; all three parts are
+        fetched whichever is asked for), so a loop over thousands of variants will reach the per-execution scan
+        cap; for that, write one `sql()` join over the ENCODE element view per chromosome.
+        """
+        if part not in _REGULATORY_PARTS:
+            raise GeneticsUsageError(
+                f"part must be one of {', '.join(_REGULATORY_PARTS)}, got {part!r}"
+            )
+        if variant is not None:
+            _reject("variant", chrom=chrom, position=position)
+        payload = self._payload(
+            await self._executor.get_regulatory_elements_by_variant(
+                variant,
+                chrom,
+                position,
+                padding=padding,
+                organ=organ,
+                biosample=biosample,
+                limit=self._REGULATORY_MAX_ELEMENTS,
+                max_per_element=self._REGULATORY_MAX_PER_ELEMENT,
+                min_motif_score=min_motif_score,
+            )
+        )
+        self._check_truncation(payload)
+        columns = _REGULATORY_PARTS[part]
+        if part == "motifs":
+            rows = [{**site, "chr": payload["chr"]} for site in payload["motif_sites"]]
+            return _frame(rows, columns=columns)
+        cut = "tfs_truncated" if part == "tfs" else "linked_genes_truncated"
+        rows = []
+        for el in payload["elements"]:
+            if el.get(cut):
+                raise GeneticsError(
+                    f"element {el['ccre_id']} has more than {self._REGULATORY_MAX_PER_ELEMENT} "
+                    f"{part}, so the rows would be a prefix; query it with sql()"
+                )
+            base = {c: el.get(c) for c in _CCRE_COLUMNS}
+            if part == "tfs":
+                rows += [{**base, "n_tfs": el.get("n_tfs"), **tf} for tf in el["tfs"]]
+                continue
+            activity = el["activity"]
+            base |= {
+                "n_active_biosamples": activity["n_active_biosamples"],
+                "activity_top_organs": _json_text(activity["top_organs"]),
+                "activity_top_biosamples": _json_text(activity["top_biosamples"]),
+                "activity_classes": _json_text(activity["classes"]),
+                "n_tfs": el.get("n_tfs"),
+                "n_linked_genes": el["n_linked_genes"],
+            }
+            for gene in el["linked_genes"] or [None]:
+                link = {f: gene.get(f) for f in _LINK_FIELDS} if gene else {}
+                if gene:
+                    link["top_biosamples"] = _json_text(gene.get("top_biosamples"))
+                rows.append({**base, **link})
+        return _frame(rows, columns=columns)
+
+    async def regulatory_elements_by_gene(
+        self,
+        gene: str,
+        *,
+        organ: str | None = None,
+        biosample: str | None = None,
+        exclude_self_promoter: bool = True,
+        min_biosamples: int = 1,
+        limit: int = MAX_ROWS,
+    ) -> pl.DataFrame:
+        """ENCODE regulatory elements that ENCODE-rE2G predicts regulate a gene, one row per element.
+
+        Columns: `gene` (as asked), `re2g_symbol` (the symbol the links are stored under),
+        `ccre_id`, `chr`, `ccre_start` (0-based), `ccre_end`, `class`, `distance_to_tss`,
+        `is_self_promoter`, `is_nearest_gene`, `n_biosamples` (COUNT DISTINCT biosamples
+        with the link), `max_score`, `top_biosamples` (the best-scoring biosample terms, as
+        JSON text: `pl.col("top_biosamples").str.json_decode()`). Ordered by `n_biosamples`
+        then `max_score`, highest first; `min_biosamples` drops links seen in fewer
+        biosamples. The element at the gene's own promoter is left out unless
+        `exclude_self_promoter=False`. `organ` / `biosample` restrict the counts to matching
+        ENCODE biosamples.
+
+        The links and their scores are PREDICTIONS; element `class` is measured. rE2G stores
+        some genes under an older symbol; a current symbol with no links is resolved
+        through its Ensembl id, and `re2g_symbol` then differs from `gene` (comma-joined
+        when several match). For every biosample of a link, use `sql()` on the ENCODE
+        element-to-gene link view with `UNNEST(biosamples)` and a literal `chr`, as its schema doc
+        shows.
+        A truncated result raises rather than returning a prefix.
+        """
+        result = await self._executor.get_regulatory_elements_by_gene(
+            gene,
+            organ=organ,
+            biosample=biosample,
+            exclude_self_promoter=exclude_self_promoter,
+            min_biosamples=min_biosamples,
+            limit=limit,
+            with_metadata=True,
+        )
+        if result.get("success"):
+            asked = result.get("gene", gene)
+            stored = result.get("re2g_symbol", asked)
+            if isinstance(stored, list):
+                stored = ",".join(stored)
+            result["results"] = [
+                {
+                    "gene": asked,
+                    "re2g_symbol": stored,
+                    **row,
+                    "top_biosamples": _json_text(row.get("top_biosamples")),
+                }
+                for row in result["results"]
+            ]
+            if result.get("columns"):
+                result["columns"] = ["gene", "re2g_symbol", *result["columns"]]
+        return self._rows(result)
 
     async def variant_effect(
         self,

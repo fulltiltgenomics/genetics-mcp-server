@@ -2283,6 +2283,10 @@ class ToolExecutor:
         sql = self._encode_variant_sql(
             chr_lit, pos, padding, bio_filter, limit, max_per_element, min_motif_score
         )
+        # only the elements' `truncated` reaches the payload: a cut in the links or motif
+        # statements would be silent here and in the SDK. It is not reachable at limit <= 100
+        # (chr21: at most 30 links per element and 114 motif sites at one position), but a
+        # wider padding or a higher element limit would make it real.
         elements_r, links_r, motifs_r = await asyncio.gather(
             self.query_database(sql["elements"], max_rows=limit),
             self.query_database(sql["links"], max_rows=10_000),

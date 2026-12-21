@@ -90,6 +90,8 @@ _FUNCTIONS = (
     "asm_qtl",
     "open_chromatin",
     "peak_to_gene",
+    "regulatory_elements_by_variant",
+    "regulatory_elements_by_gene",
     "variant_effect",
     "mpra",
     "mpra_pip_concordance",
@@ -131,6 +133,8 @@ _FUNCTIONS = (
 # literal), which is what keeps the stub and the import surface from disagreeing.
 _PROFILE_GATED = {
     "cell_type_expression": ("daly", "finngen"),
+    "regulatory_elements_by_variant": ("daly",),
+    "regulatory_elements_by_gene": ("daly",),
     "protein_models": ("daly", "finngen"),
     "protein_residues": ("daly", "finngen"),
     "protein_features": ("daly", "finngen"),
