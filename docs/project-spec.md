@@ -106,6 +106,18 @@ Four evidence types that must not be conflated, because a user question about "r
 | `get_mpra_by_variant`, `get_mpra_by_region`, `get_mpra_by_gene` | **Measured** cis-regulatory allelic activity from a massively parallel reporter assay (Siraj et al. 2026). One long row per `cell_line` — `meta` (cross-cell-line meta-analysis) or K562/HEPG2/SKNSH/HCT116/A549 — carrying `emVar` (allele modulates reporter expression), `active`, `log2Skew` (signed allelic effect), `log2FC`, and their `*_mlog10p`. Coverage is partial (fine-mapped GTEx/UKBB/BBJ plus control common variants), so absence ≠ no effect. `resources`: `siraj_mpra` |
 | `get_mpra_pip_concordance_by_gene` | Joins FinnGen fine-mapped credible sets (`credible_sets_v`, filtered to `resource` + `pip >= min_pip`, default 0.1) to the MPRA cross-cell-line meta row on the shared variant key, for variants near a gene — the regulatory-buffering check of whether credibly causal variants are measurably active. Ordered `emVar` then PIP. Distinct from `get_mpra_by_gene`, which returns MPRA rows without the PIP cross-reference |
 
+The two ENCODE hub tools differ from the others in this table in how they are gated, and the
+gate is profile-only: `ENCODE_REGULATORY_PROFILES` in `config/settings.py` names the profiles,
+and there is currently **no deployment flag** (whether to add one is an open decision; this
+is the current state, not a pattern to copy). A deployment on one of those profiles whose BigQuery
+dataset lacks the four views still lists the tools, and they fail at query time. The science
+and SQL rules for the hub are three prompt blocks (`encode_hub_blocks()` in
+`config/prompt_condensed.py`, shared by both `PROMPT_VARIANTS` entries), each rendered only on
+those profiles by `on_encode_profile`: the views are reached from `query_database` and
+`run_analysis` as well as from the tools, so a tool-name gate alone would leave a finngen
+prompt naming views its dataset does not have. The tool-usage block additionally requires both
+tool names; the SQL block requires `query_database` or `run_analysis`.
+
 ### Other genetics tools
 
 | Tool | Description |
@@ -1137,6 +1149,7 @@ winner.
 | `gene_annotations(region=\|nearest_to=\|group=)` | `get_genes_in_region`, `get_nearest_genes`, `get_gene_group_members` |
 | `expression(gene)` | `get_gene_expression` |
 | `gene_disease(gene)` | `get_gene_disease_associations` |
+| `regulatory_elements_by_variant(variant \| chrom=+position=[, part=, padding=, organ=, biosample=, min_motif_score=])`, `regulatory_elements_by_gene(gene[, organ=, biosample=, exclude_self_promoter=, min_biosamples=, limit=])` | `get_regulatory_elements_by_variant`, `get_regulatory_elements_by_gene`; the by-variant function returns one `part` of the tool's result as a flat frame (its docstring lists the parts and their columns). Profile-gated by their own literal in `_PROFILE_GATED`, which has to name the same profiles as `ENCODE_REGULATORY_PROFILES` (`tests/test_sdk_regulatory_elements.py` asserts they agree) |
 | `protein_models(protein)`, `protein_residues(protein)`, `protein_features(protein)` | `get_protein_models`, `get_protein_residues`, `get_protein_features` — executor fetches over results-api's `/protein_structure/*`, not chat tools; profile-gated (`_PROFILE_GATED`). The row tables are read as TSV because results-api refuses the JSON form of the largest genes |
 | `protein_scores(protein, predictors=None)` | `get_protein_scores` — results-api's `/protein_structure/scores/{protein}` as TSV, typed by the mirrored `SCORE_COLUMNS`, one row per (accession, predictor, protein position) after dropping the repeats of an accession under several genes; profile-gated. The response's `X-Score-Predictors` header (each predictor's direction and licence) reaches the script as `direction` and `licence` columns, with `SCORE_DIRECTIONS` the fallback for a direction the header does not state; only a header piece of exactly the stated shape with one of the contract's two directions is believed, and a name stated twice with different values states nothing. A third added column, `damage_percentile`, is `percentile` turned so that high is more damaging (null where the direction is unknown), so that no script turns it itself; the added columns are listed in `SCORE_SDK_COLUMNS`, which is the SDK's and not part of the mirrored contract. A release without scores raises `scores_not_available`, distinct from the layer's `not_available` |
 | `protein_variants(variants)` | `get_protein_variant_residues` — `get_variant_annotations(source="protein")` with the values typed |

@@ -5,12 +5,12 @@
 
 One row per ENCODE annotation set per layer: layer 'cCRE' rows are the biosamples behind
 ccre_v.activity, layer 'rE2G' rows those behind ccre_gene_links_v.biosamples. biosample_id
-is release-local and unique over the whole table, so a join from either array needs no layer
-filter. A biosample_id is an annotation SET, not a cell type: several sets can share one
-biosample_term (donors, treatments), so aggregate by biosample_term, classification or
-organ. Counting a layer's rows here gives the denominator for n_active_biosamples /
-n_biosamples. The TF counts in ccre_v.tfs are over ChIP-seq biosample terms that are not
-rows of this table.
+is unique over the whole table and stable across releases (an id is never reused or
+renumbered), so a join from either array needs no layer filter. A biosample_id is an
+annotation SET, not a cell type: several sets can share one biosample_term (donors,
+treatments), so aggregate by biosample_term, classification or organ. Counting a layer's
+rows here gives the denominator for n_active_biosamples / n_biosamples. The TF counts in
+ccre_v.tfs are over ChIP-seq biosample terms that are not rows of this table.
 
 ## Scan pruning
 
@@ -20,7 +20,7 @@ Clustered on `biosample_id`: an equality on these cuts the bytes billed.
 
 | column | type | description |
 | --- | --- | --- |
-| `biosample_id` | `INT64` | Release-local key; joins ccre_v.activity.biosample_id and ccre_gene_links_v.biosamples.biosample_id. Never compare it across releases |
+| `biosample_id` | `INT64` | Stable key for an annotation set, never reused or renumbered between releases; joins ccre_v.activity.biosample_id and ccre_gene_links_v.biosamples.biosample_id |
 | `layer` | `STRING` | Annotation layer: 'cCRE' or 'rE2G' |
 | `annotation_accession` | `STRING` | ENCODE annotation set accession (ENCSR...) |
 | `file_accession` | `STRING` | ENCODE file accession the rows were read from (ENCFF...) |
