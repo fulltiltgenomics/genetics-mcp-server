@@ -133,8 +133,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum results (default 100)",
+                "description": "Maximum results per query term (default 100, the most the API accepts)",
                 "default": 100,
+                # genetics-results-api /v1/search declares limit ge=1, le=100 and answers 422 outside it
+                "minimum": 1,
+                "maximum": 100,
             },
             "resource": {
                 "type": "string",
@@ -155,8 +158,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum results (default 10)",
+                "description": "Maximum results per query term (default 10, at most 100)",
                 "default": 10,
+                # the same /v1/search bound as search_phenotypes
+                "minimum": 1,
+                "maximum": 100,
             },
         },
     },

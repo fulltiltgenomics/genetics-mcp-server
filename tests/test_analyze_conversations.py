@@ -23,6 +23,7 @@ from genetics_mcp_server.scripts.analyze_conversations import (
     categorize_with_llm,
     compute_all_metrics,
     compute_success_score,
+    count_tool_failures,
     evaluate_quality_with_llm,
     export_eval_dataset,
     generate_report,
@@ -1060,6 +1061,42 @@ class TestUserTurnExport:
         assert case["user_turns"][0]["content"] == long_text
         # the display transcript stays capped
         assert len(case["turns"][0]["content"]) == 2000
+
+    def test_error_flag_comes_from_tool_results_not_prose(self, sample_db):
+        conn = sqlite3.connect(sample_db)
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN tool_results_json TEXT")
+        failed = json.dumps([{"type": "tool_result", "content": '{"success": false}'}])
+        conn.execute("UPDATE chat_messages SET tool_results_json = ? WHERE id = 'm6'", (failed,))
+        # prose that names both words, with a result that succeeded
+        conn.execute(
+            "UPDATE chat_messages SET content = 'Tool output: beta 0.1, standard error 0.02',"
+            " tool_results_json = ? WHERE id = 'm2'",
+            (json.dumps([{"type": "tool_result", "content": '{"success": true}'}]),),
+        )
+        conn.commit()
+        conn.close()
+
+        sessions, messages = load_data(sample_db)
+        assert "tool_results_json" not in messages.columns
+        metrics = compute_all_metrics(sessions, messages, build_session_tool_stats(messages), {})
+        assert {m.session_id for m in metrics if m.has_error_response} == {"s2"}
+
+    @pytest.mark.parametrize(
+        "content,expected",
+        [
+            ('{"success": true, "results": []}', 0),
+            ('{"success": false, "error": "x"}', 1),
+            ('{"success": true, "results": [{"variant": "v", "_error": "EBI HTTP 503"}]}', 1),
+            ([{"type": "text", "text": '{"success":false}'}], 1),
+        ],
+    )
+    def test_count_tool_failures(self, content, expected):
+        blocks = [{"type": "tool_result", "content": content}]
+        assert count_tool_failures(json.dumps(blocks, separators=(",", ":"))) == expected
+
+    def test_count_tool_failures_ignores_what_it_cannot_read(self):
+        assert count_tool_failures(None) == 0
+        assert count_tool_failures("not json") == 0
 
     def test_sort_keys_use_rowid_when_available(self, replay_db):
         _, messages = load_data(replay_db)

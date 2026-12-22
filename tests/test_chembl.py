@@ -14,7 +14,7 @@ from helpers import ExecutorCase
 from genetics_mcp_server.tools import chembl
 from genetics_mcp_server.tools.chembl import ChEMBLClient
 from genetics_mcp_server.tools.executor import INTERNAL_ERROR_MSG, ToolExecutor
-from genetics_mcp_server.tools.uniprot import _is_error, _TTLCache
+from genetics_mcp_server.tools.uniprot import _TRANSIENT_ATTEMPTS, _is_error, _TTLCache
 
 
 class _Settings:
@@ -258,7 +258,14 @@ class TestHttpBehaviour(ExecutorCase):
             first = await self.client._get("target", {"organism": "Homo sapiens"}, ["pref_name"])
             second = await self.client._get("target", {"organism": "Homo sapiens"}, ["pref_name"])
         assert first["_status"] == 500 and second["_status"] == 500
-        assert len(calls) == 2
+        assert len(calls) == 2 * _TRANSIENT_ATTEMPTS
+
+    async def test_a_transient_status_is_asked_again(self):
+        answers = iter([_resp(status=503, text="busy"), _resp({"targets": []})])
+        patcher, calls = self._patch_get(lambda url: next(answers))
+        with patcher:
+            result = await self.client._get("target", {"organism": "Homo sapiens"}, ["pref_name"])
+        assert result == {"targets": []} and len(calls) == 2
 
     async def test_a_hit_is_served_from_the_cache_until_the_ttl_lapses(self, monkeypatch):
         now = {"t": 0.0}

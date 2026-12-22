@@ -59,8 +59,37 @@ ANALYZER_VERSION = 1
 
 
 # chat_messages is loaded whole, so a column costs its full size in memory on every run.
-# Nothing in this module reads these; a script that does (literature_judge) runs its own query
+# These are never kept: load_data reduces tool_results_json to a failure count as it streams
+# and drops the text; a script that needs the results (literature_judge) runs its own query
 UNREAD_MESSAGE_COLUMNS = frozenset({"tool_results_json"})
+
+# a tool result is the JSON text of the tool's answer, cut off when oversized, so it is
+# matched rather than parsed. `_error` is how a batch tool marks one item whose upstream
+# lookup failed inside an otherwise successful answer
+_RESULT_FAILED_RE = re.compile(r'"success":\s*false')
+_RESULT_HEAD = 500
+_ITEM_FAILED = '"_error":'
+
+
+def count_tool_failures(tool_results_json: str | None) -> int:
+    """How many of a message's tool results report a failure, whole or for one item."""
+    if not tool_results_json:
+        return 0
+    try:
+        blocks = json.loads(tool_results_json)
+    except ValueError:
+        return 0
+    failures = 0
+    for block in blocks if isinstance(blocks, list) else []:
+        content = block.get("content") if isinstance(block, dict) else None
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if not isinstance(content, str):
+            continue
+        if _RESULT_FAILED_RE.search(content[:_RESULT_HEAD]) or _ITEM_FAILED in content:
+            failures += 1
+    return failures
+
 
 # [IMAGE:<format>:<alt>:<base64>] and [FILE:<mime>:<name>:<base64>], the inline carriage for
 # plots and downloads in a message's text. Mirrors chat_api's _IMAGE_MARKER_RE and
@@ -109,21 +138,27 @@ def load_data(db_path: str) -> tuple[pl.DataFrame, pl.DataFrame]:
 
         # rowid comes along so the "last message wins" below can tiebreak on insertion order,
         # matching ChatHistoryDB.get_messages. created_at alone has one-second resolution
-        wanted = [
-            row[1]
-            for row in conn.execute("PRAGMA table_info(chat_messages)")
-            if row[1] not in UNREAD_MESSAGE_COLUMNS
-        ]
+        present = [row[1] for row in conn.execute("PRAGMA table_info(chat_messages)")]
+        wanted = [col for col in present if col not in UNREAD_MESSAGE_COLUMNS]
         select_list = ", ".join(f'"{col}"' for col in wanted)
-        cursor = conn.execute(f"SELECT {select_list}, rowid AS _rowid FROM chat_messages")
+        results_expr = '"tool_results_json"' if "tool_results_json" in present else "NULL"
+        cursor = conn.execute(
+            f"SELECT {select_list}, rowid AS _rowid, {results_expr} AS tool_failures"
+            " FROM chat_messages"
+        )
         cols = [desc[0] for desc in cursor.description]
         content_idx = cols.index("content")
+        failures_idx = cols.index("tool_failures")
         # row by row rather than fetchall: a row's payload is dropped before the next row is
         # read, so the peak is one raw message on top of the stripped table
         columns: list[list] = [[] for _ in cols]
         for row in cursor:
             for i, value in enumerate(row):
-                columns[i].append(drop_marker_payloads(value) if i == content_idx else value)
+                if i == content_idx:
+                    value = drop_marker_payloads(value)
+                elif i == failures_idx:
+                    value = count_tool_failures(value)
+                columns[i].append(value)
         messages = pl.DataFrame(dict(zip(cols, columns, strict=True)))
         # sqlite stores booleans as integers
         if "thumbs_up" in messages.columns:
@@ -1500,16 +1535,12 @@ def compute_all_metrics(
 
     tool_coverage, _ = build_tool_coverage(messages)
 
-    # check for error patterns in assistant messages
-    error_sessions = set()
-    for row in messages.filter(pl.col("role") == "assistant").iter_rows(named=True):
-        content_lower = row["content"].lower()
-        if (
-            ("error" in content_lower and "tool" in content_lower)
-            or "i apologize" in content_lower
-            and "unable" in content_lower
-        ):
-            error_sessions.add(row["session_id"])
+    # sessions where a tool result reported a failure; the column comes from load_data
+    error_sessions = (
+        set(messages.filter(pl.col("tool_failures") > 0)["session_id"])
+        if "tool_failures" in messages.columns
+        else set()
+    )
 
     # join everything
     combined = sessions.join(msg_stats, left_on="id", right_on="session_id", how="left")

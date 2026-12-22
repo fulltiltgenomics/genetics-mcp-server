@@ -35,6 +35,8 @@ EXPECTED_BOUNDS = [
     ("query_database", "max_rows", {"maximum": 100_000}),
     ("run_analysis", "timeout_s", {"minimum": 1, "maximum": 120}),
     ("run_analysis", "inputs", {"maxItems": 4}),
+    ("search_phenotypes", "limit", {"minimum": 1, "maximum": 100}),
+    ("search_genes", "limit", {"minimum": 1, "maximum": 100}),
     ("web_search", "max_results", {"maximum": 10}),
     ("search_mgi", "max_results", {"minimum": 1, "maximum": 100}),
     ("search_cbioportal", "max_results", {"minimum": 1, "maximum": 100}),
@@ -90,16 +92,23 @@ def test_no_declared_bound_contradicts_its_own_default():
                 assert info["default"] <= info["maximum"], where
 
 
-def test_a_parameter_without_bounds_emits_an_unchanged_schema():
-    """The builder must add nothing to a parameter that declares nothing.
-
-    `search_phenotypes.limit` declares no bound, so its schema is exactly the three keys
-    the builder emitted before it learned to forward bounds.
-    """
-    prop = _schemas()["search_phenotypes"]["properties"]["limit"]
-    assert set(prop) == {"type", "description", "default"}
-    assert prop["type"] == "integer"
-    assert prop["default"] == 100
+def test_a_parameter_without_bounds_emits_an_unchanged_schema(monkeypatch):
+    """The builder must add nothing to a parameter that declares nothing."""
+    fake = [
+        {
+            "name": "synthetic_tool",
+            "group": "lookup",
+            "description": "synthetic",
+            "parameters": {
+                "limit": {"type": "integer", "description": "synthetic", "default": 100},
+            },
+        }
+    ]
+    monkeypatch.setattr("genetics_mcp_server.tools.definitions.TOOL_DEFINITIONS", fake)
+    monkeypatch.setattr("genetics_mcp_server.tools.definitions.BIGQUERY_TOOL_DEFINITIONS", [])
+    monkeypatch.setattr("genetics_mcp_server.tools.definitions.SUBAGENT_TOOL_DEFINITIONS", [])
+    prop = get_anthropic_tools()[0]["input_schema"]["properties"]["limit"]
+    assert prop == {"type": "integer", "description": "synthetic", "default": 100}
 
 
 def test_search_scientific_literature_max_results_stays_unbounded():

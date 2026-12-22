@@ -152,6 +152,82 @@ def _handler(epmc_status: int = 200, perplexity_payload: dict | None = None):
     return handle
 
 
+class TestPerplexityThrottling:
+    def _executor(self, monkeypatch, respond):
+        monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+        fallback = _handler()
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "api.perplexity.ai":
+                return respond()
+            return fallback(request)
+
+        return _executor_with_transport(handle)
+
+    async def test_a_429_is_asked_again(self, monkeypatch):
+        answers = iter([httpx.Response(429), httpx.Response(200, json=PERPLEXITY_RESPONSE)])
+        executor = self._executor(monkeypatch, lambda: next(answers))
+        try:
+            result = await executor.search_scientific_literature("x", backend="perplexity")
+        finally:
+            await executor.close()
+
+        assert result["success"] is True
+        assert next(answers, None) is None
+
+    async def test_a_lasting_429_is_reported_retryable(self, monkeypatch):
+        calls = []
+        executor = self._executor(monkeypatch, lambda: calls.append(1) or httpx.Response(429))
+        try:
+            result = await executor.search_scientific_literature("x", backend="perplexity")
+        finally:
+            await executor.close()
+
+        assert result["success"] is False and result["retryable"] is True
+        assert "HTTP 429" in result["error"]
+        assert len(calls) == orchestration._PERPLEXITY_MAX_ATTEMPTS
+
+    async def test_a_refusal_is_not_retried(self, monkeypatch):
+        calls = []
+        executor = self._executor(monkeypatch, lambda: calls.append(1) or httpx.Response(401))
+        try:
+            result = await executor.search_scientific_literature("x", backend="perplexity")
+        finally:
+            await executor.close()
+
+        assert result["success"] is False and result["retryable"] is False
+        assert len(calls) == 1
+
+    async def test_a_burst_is_held_to_the_concurrency_limit(self, monkeypatch):
+        monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+        fallback = _handler()
+        inflight = peak = 0
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            nonlocal inflight, peak
+            if request.url.host != "api.perplexity.ai":
+                return fallback(request)
+            inflight += 1
+            peak = max(peak, inflight)
+            await asyncio.sleep(0.01)
+            inflight -= 1
+            return httpx.Response(200, json=PERPLEXITY_RESPONSE)
+
+        executor = _executor_with_transport(handle)
+        try:
+            results = await asyncio.gather(
+                *(
+                    executor.search_scientific_literature(f"q{i}", backend="perplexity")
+                    for i in range(3 * orchestration._PERPLEXITY_CONCURRENCY)
+                )
+            )
+        finally:
+            await executor.close()
+
+        assert all(r["success"] for r in results)
+        assert peak == orchestration._PERPLEXITY_CONCURRENCY
+
+
 class TestBackendSelection:
     async def test_defaults_to_perplexity(self, monkeypatch):
         """With nothing configured the perplexity backend is used, not europepmc."""

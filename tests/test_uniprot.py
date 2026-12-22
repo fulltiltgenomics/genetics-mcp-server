@@ -990,6 +990,56 @@ class TestUniProtToolMethods(ExecutorCase):
         assert row["clinical_significance"] == ["Pathogenic"]
         assert row["xrefs"]["dbSNP"] == "rs34637584"
 
+    async def test_variant_protein_effect_retries_a_transient_status(self):
+        answers = iter([_resp(None, status=503, text="busy"), _resp([])])
+        patcher, calls = self._patch_get(
+            lambda url: next(answers) if "/variation/hgvs/" in url else None
+        )
+        with patcher:
+            result = await self.executor.get_variant_protein_effect(["3:56815721:T:C"])
+
+        assert len(calls) == 2
+        assert result["success"] is True and "upstream_failures" not in result
+
+    async def test_variant_protein_effect_all_upstream_failures_is_a_failure(self):
+        patcher, _calls = self._patch_get(
+            lambda url: _resp(None, status=503, text="busy") if "/variation/hgvs/" in url else None
+        )
+        with patcher:
+            result = await self.executor.get_variant_protein_effect(
+                ["3:56815721:T:C", "12:40340400:G:A"]
+            )
+
+        assert result["success"] is False and result["retryable"] is True
+        assert result["upstream_failures"] == 2
+        assert "genetics.protein_variants" in result["note"]
+        # the rows stay, so the caller can see which inputs are missing
+        assert all(row["_status"] == 503 for row in result["results"])
+
+    async def test_variant_protein_effect_partial_upstream_failure_is_noted(self):
+        def resolver(url):
+            if "/variation/hgvs/" not in url:
+                return None
+            return _resp([]) if "NC_000003" in url else _resp(None, status=503, text="busy")
+
+        patcher, _calls = self._patch_get(resolver)
+        with patcher:
+            result = await self.executor.get_variant_protein_effect(
+                ["3:56815721:T:C", "12:40340400:G:A"]
+            )
+
+        assert result["success"] is True and result["upstream_failures"] == 1
+
+    async def test_variant_protein_effect_a_404_is_not_an_upstream_failure(self):
+        patcher, calls = self._patch_get(
+            lambda url: _resp(None, status=404, text="nope") if "/variation/hgvs/" in url else None
+        )
+        with patcher:
+            result = await self.executor.get_variant_protein_effect(["3:56815721:T:C"])
+
+        assert len(calls) == 1
+        assert result["success"] is True and "upstream_failures" not in result
+
     async def test_variant_protein_effect_noncoding_returns_note(self):
         def resolver(url):
             if "/variation/hgvs/" in url:

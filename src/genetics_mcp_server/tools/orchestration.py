@@ -27,10 +27,12 @@ import hashlib
 import logging
 import mimetypes
 import os
+import random
 import re
 import threading
 import time
 import unicodedata
+import weakref
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -513,6 +515,37 @@ _EPMC_SUBJECTS_CAP = 8
 # that the batch cannot resolve costs a fixed number of Europe PMC calls, not one per hit.
 _HYDRATION_LOOKUP_LIMIT = 12
 _HYDRATION_LOOKUP_CONCURRENCY = 4
+
+_PERPLEXITY_CONCURRENCY = 3
+_PERPLEXITY_MAX_ATTEMPTS = 3
+_PERPLEXITY_RETRY_STATUS = frozenset({429, 502, 503, 504})
+_PERPLEXITY_MAX_RETRY_DELAY = 10.0
+
+# a semaphore binds to the loop it first waits on, so one per loop rather than one per module
+_perplexity_slots_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+class _PerplexityBusy(Exception):
+    """Perplexity still answered a transient status after the last retry."""
+
+
+def _perplexity_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _perplexity_slots_by_loop.get(loop)
+    if slots is None:
+        slots = _perplexity_slots_by_loop[loop] = asyncio.Semaphore(_PERPLEXITY_CONCURRENCY)
+    return slots
+
+
+def _perplexity_retry_delay(resp: httpx.Response, attempt: int) -> float:
+    """Seconds to wait before the next attempt: the server's Retry-After, else jittered backoff."""
+    try:
+        delay = float(resp.headers.get("retry-after", ""))
+    except ValueError:
+        delay = (2**attempt) * random.uniform(0.5, 1.5)
+    return min(max(delay, 0.0), _PERPLEXITY_MAX_RETRY_DELAY)
+
+
 # the follow-ups sit on the chat turn's critical path, and the batch call has usually
 # resolved most hits already, so they get one total budget rather than 15 s per wave
 _HYDRATION_FOLLOW_UP_BUDGET_S = 8.0
@@ -922,6 +955,7 @@ class ServerToolExecutor(ToolExecutor):
                     "success": False,
                     "backend": "perplexity",
                     "error": f"Literature search with Perplexity is currently unavailable: {e}",
+                    "retryable": isinstance(e, (_PerplexityBusy, httpx.TransportError)),
                 }
         else:
             result = await self._search_europepmc_literature(
@@ -1040,12 +1074,23 @@ class ServerToolExecutor(ToolExecutor):
             "Content-Type": "application/json",
         }
 
-        resp = await self.external_client.post(
-            "https://api.perplexity.ai/chat/completions",
-            json=payload,
-            headers=headers,
-            timeout=30.0,
-        )
+        # a turn's tool calls run concurrently, and an unthrottled burst is what Perplexity
+        # answers 429 to; the slot is held across the backoff so waiting callers do not
+        # refill the burst
+        async with _perplexity_slots():
+            for attempt in range(_PERPLEXITY_MAX_ATTEMPTS):
+                resp = await self.external_client.post(
+                    "https://api.perplexity.ai/chat/completions",
+                    json=payload,
+                    headers=headers,
+                    timeout=30.0,
+                )
+                if (
+                    resp.status_code not in _PERPLEXITY_RETRY_STATUS
+                    or attempt == _PERPLEXITY_MAX_ATTEMPTS - 1
+                ):
+                    break
+                await asyncio.sleep(_perplexity_retry_delay(resp, attempt))
 
         if resp.status_code == 200:
             data = resp.json()
@@ -1069,6 +1114,8 @@ class ServerToolExecutor(ToolExecutor):
             )
             return formatted
 
+        if resp.status_code in _PERPLEXITY_RETRY_STATUS:
+            raise _PerplexityBusy(f"Perplexity API error: HTTP {resp.status_code}")
         raise Exception(f"Perplexity API error: HTTP {resp.status_code}")
 
     def _format_perplexity_literature_results(

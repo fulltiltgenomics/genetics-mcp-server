@@ -4,7 +4,9 @@ Protein annotation logic lives here rather than in executor.py so it can be unit
 without a ToolExecutor; the executor exposes thin delegating tool methods.
 """
 
+import asyncio
 import logging
+import random
 import re
 import time
 from collections.abc import Callable
@@ -284,6 +286,58 @@ class _TTLCache:
 _CACHE = _TTLCache()
 
 
+# what EBI's gateways answer while a service behind them is restarting or overloaded; the
+# resilient client's synthetic 503 for a refused connection is retried by the same rule
+_TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
+_TRANSIENT_ATTEMPTS = 3
+_TRANSIENT_BASE_DELAY = 0.5
+
+
+async def get_retrying_transient(
+    client: httpx.AsyncClient, url: Any, **kwargs: Any
+) -> httpx.Response:
+    """GET, asking again after a transient upstream status.
+
+    Returns the last response whatever its status, so callers keep their own handling of a
+    failure that outlasts the retries. Timeouts and transport errors are not retried: a
+    stalled upstream would multiply the caller's wait by the attempt count.
+    """
+    for attempt in range(_TRANSIENT_ATTEMPTS):
+        resp = await client.get(url, **kwargs)
+        if resp.status_code not in _TRANSIENT_STATUSES or attempt == _TRANSIENT_ATTEMPTS - 1:
+            break
+        await asyncio.sleep(_TRANSIENT_BASE_DELAY * 2**attempt * random.uniform(0.5, 1.5))
+    return resp
+
+
+def note_upstream_failures(
+    result: dict[str, Any], rows: list[dict[str, Any]], alternative: str = ""
+) -> dict[str, Any]:
+    """Make per-row upstream failures visible on the result as a whole.
+
+    Only a row whose `_status` is a 5xx counts: a 404 is an answer about the input, and a
+    row with `_error` alone had unusable input. When every row failed upstream the call
+    did not succeed, and says so. `alternative` names another route to the same fact.
+    """
+    failed = sum(
+        1
+        for row in rows
+        if "_error" in row and isinstance(row.get("_status"), int) and row["_status"] >= 500
+    )
+    if not failed:
+        return result
+    result["upstream_failures"] = failed
+    result["retryable"] = True
+    result["note"] = (
+        f"{failed} of {len(rows)} lookups failed at the upstream service after retries, so "
+        f"those rows are missing, not negative. {alternative}"
+    ).rstrip()
+    if failed == len(rows):
+        result["success"] = False
+        result["error"] = "every lookup failed at the upstream service"
+    return result
+
+
 class UniProtClient:
     """Async client for UniProtKB and the EBI Proteins API."""
 
@@ -395,7 +449,8 @@ class UniProtClient:
         # /uniprot/{acc} path (301 -> /uniprotkb/{acc}) only answer after the hop.
         for hop in range(_MAX_REDIRECTS + 1):
             try:
-                resp = await self._client.get(
+                resp = await get_retrying_transient(
+                    self._client,
                     url,
                     headers={"Accept": "application/json"},
                     follow_redirects=False,
@@ -1064,12 +1119,15 @@ class UniProtClient:
                 variant["curated_variants"] = matches
             mapped.append(variant)
 
-        return {
-            "success": True,
-            "resolution": resolution,
-            "accession": accession,
-            "variants": mapped,
-        }
+        return note_upstream_failures(
+            {
+                "success": True,
+                "resolution": resolution,
+                "accession": accession,
+                "variants": mapped,
+            },
+            mapped,
+        )
 
     async def get_variant_protein_effect(self, variants: list[str] | str) -> dict[str, Any]:
         """Map genomic coding SNVs onto their curated UniProt protein consequence.
@@ -1120,7 +1178,14 @@ class UniProtClient:
                     "(non-coding, or not annotated on a reviewed entry)"
                 )
             results.append(row)
-        return {"success": True, "assembly": "GRCh38", "results": results}
+        return note_upstream_failures(
+            {"success": True, "assembly": "GRCh38", "results": results},
+            results,
+            alternative=(
+                "Where scripts are available, `genetics.protein_variants(variants)` gives the "
+                "residue change of a missense variant from this deployment's own data."
+            ),
+        )
 
     async def search_uniprot(
         self,

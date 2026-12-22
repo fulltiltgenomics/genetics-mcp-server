@@ -14,7 +14,12 @@ from urllib.parse import quote
 
 import httpx
 
-from genetics_mcp_server.tools.uniprot import UniProtClient, _is_error, _TTLCache
+from genetics_mcp_server.tools.uniprot import (
+    UniProtClient,
+    _is_error,
+    _TTLCache,
+    get_retrying_transient,
+)
 
 if TYPE_CHECKING:
     # type-only for the same reason as in tools/uniprot.py: a real import of
@@ -902,7 +907,8 @@ class ChEMBLClient:
         if cached is not _TTLCache._MISS:
             return cached
         try:
-            resp = await self._client.get(
+            resp = await get_retrying_transient(
+                self._client,
                 url,
                 headers={"Accept": "application/json"},
                 timeout=_TIMEOUT,

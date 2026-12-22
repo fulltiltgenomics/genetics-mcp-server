@@ -124,6 +124,15 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def no_retry_backoff(monkeypatch):
+    """Upstream retries wait between attempts; the suite has no upstream to wait for."""
+    from genetics_mcp_server.tools import orchestration, uniprot
+
+    monkeypatch.setattr(uniprot, "_TRANSIENT_BASE_DELAY", 0.0)
+    monkeypatch.setattr(orchestration, "_perplexity_retry_delay", lambda resp, attempt: 0.0)
+
+
+@pytest.fixture(autouse=True)
 def rate_limiter_off_disk(monkeypatch):
     """Cut the chat rate limiter off from its database; returns the real persist function.
 
