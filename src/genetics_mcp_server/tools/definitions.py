@@ -631,7 +631,7 @@ A versioned Ensembl id (ENSG....14) is accepted; the version is dropped before t
         "name": "get_regulatory_elements_by_variant",
         "group": "results",
         "sdk_replaceable": True,
-        "description": """Get the ENCODE candidate cis-regulatory elements (cCREs, registry V4, GRCh38) at or near a variant, with what ENCODE says about each: which biosamples it is active in, which genes it is predicted to regulate, which transcription factors bind it, and which motif sites cover the variant itself. Use this for "what regulatory element is this non-coding variant in, and what does it do?". Available on the daly deployments.
+        "description": """Get the ENCODE candidate cis-regulatory elements (cCREs, registry V4, GRCh38) at or near a variant, with what ENCODE says about each: which biosamples it is active in, which genes it is predicted to regulate, which transcription factors bind it, and which motif sites cover the variant itself. Use this for "what regulatory element is this non-coding variant in, and what does it do?".
 
 Evidence kinds differ, and the answer must say which is which:
 - MEASURED: the cCRE's registry `class` (dELS distal enhancer-like, pELS proximal enhancer-like, PLS promoter-like, CA, CA-CTCF, CA-H3K4me3, CA-TF, TF) and its per-biosample `activity` (DNase / histone / CTCF signal); `tfs`, which is TF ChIP-seq binding.
@@ -697,7 +697,7 @@ Each element: `ccre_id`, `chr` (X=23), `ccre_start`/`ccre_end` (0-based half-ope
         "name": "get_regulatory_elements_by_gene",
         "group": "results",
         "sdk_replaceable": True,
-        "description": """Get the ENCODE cCREs (registry V4, GRCh38) that ENCODE-rE2G predicts to regulate a gene, with in how many biosamples and which. Use this for "which regulatory elements act on this gene, and in which cell types/tissues?". Available on the daly deployments.
+        "description": """Get the ENCODE cCREs (registry V4, GRCh38) that ENCODE-rE2G predicts to regulate a gene, with in how many biosamples and which. Use this for "which regulatory elements act on this gene, and in which cell types/tissues?".
 
 The links are PREDICTIONS (rE2G, a thresholded enhancer-gene model), not measured contacts or perturbations; the cCRE `class` is measured. Each row: `ccre_id`, `chr` (X=23), `ccre_start`/`ccre_end` (0-based half-open BED), `class`, `distance_to_tss`, `is_nearest_gene` (the gene's TSS is the nearest to the cCRE in rE2G's own gene list, which includes lncRNAs), `is_self_promoter`, `n_biosamples` (distinct rE2G biosample sets predicting the link, within the organ / biosample filter when one is given), `max_score` and `top_biosamples` (the top biosample terms by score). Ordered by n_biosamples then max_score. Self-promoter links (the gene's own promoter, not enhancer evidence) are left out unless exclude_self_promoter is false, and then flagged. Rows are capped at `limit` (default 50): `total_count` is every matching cCRE and `truncated` says whether the cap cut them. An empty result for a known gene means no thresholded rE2G link (or none in the filtered biosamples); rE2G names some genes by an older symbol: a current symbol whose links are stored under the old one is matched by Ensembl id, and `re2g_symbol` then says which symbol the rows are stored under. For the TFs bound at and activity of one of these cCREs, call get_regulatory_elements_by_variant at its position.""",
         "parameters": {

@@ -29,10 +29,12 @@ PROTEIN_STRUCTURE_TOOLS = frozenset(
 )
 
 
-# the gate is the config profile, not the presence of the views: every daly deployment
-# lists these tools and nothing checks that its BigQuery dataset carries the ENCODE views,
-# so on one whose dataset lacks them every call fails with a db-api refusal
-ENCODE_REGULATORY_PROFILES = frozenset({"daly"})
+# the same two-step gate as above, with ENCODE_REGULATORY_ENABLED as the deployment's opt-in.
+# finngen is listed ahead of its data: the four views (datasets.yaml) and the SDK gate stay
+# daly-only, because the deploy's example-scan preflight checks every view a profile exposes
+# and would refuse finngen deploys until the tables exist. Turning the hub on for finngen also
+# takes widening both to finngen once the tables are loaded there
+ENCODE_REGULATORY_PROFILES = frozenset({"daly", "finngen"})
 ENCODE_REGULATORY_TOOLS = frozenset(
     {
         "get_regulatory_elements_by_variant",
@@ -358,6 +360,14 @@ class Settings:
             os.environ.get("CELL_TYPE_EXPRESSION_ENABLED", "false").lower() in ("1", "true", "yes")
         )
     )
+    # whether this deployment's BigQuery dataset has the ENCODE regulatory hub loaded. Unlike
+    # the release-pointer flags nothing derives it: deploy.sh reads it from the tfvars. A
+    # profile outside ENCODE_REGULATORY_PROFILES never gets the hub even with this set.
+    encode_regulatory_enabled: bool = field(
+        default_factory=lambda: (
+            os.environ.get("ENCODE_REGULATORY_ENABLED", "false").lower() in ("1", "true", "yes")
+        )
+    )
     # whether this deployment's results-api has a protein structure release pointer; a profile
     # outside PROTEIN_STRUCTURE_PROFILES never gets the tools even with this set
     protein_structure_enabled: bool = field(
@@ -635,6 +645,10 @@ class Settings:
         return self.protein_structure_enabled and self.config_profile in PROTEIN_STRUCTURE_PROFILES
 
     @property
+    def encode_regulatory_offered(self) -> bool:
+        return self.encode_regulatory_enabled and self.config_profile in ENCODE_REGULATORY_PROFILES
+
+    @property
     def disabled_tools(self) -> set[str]:
         disabled = set()
         if not self.enable_credible_sets_stats:
@@ -659,7 +673,7 @@ class Settings:
             disabled.add("get_cell_type_expression")
         if not self.protein_structure_offered:
             disabled |= PROTEIN_STRUCTURE_TOOLS
-        if self.config_profile not in ENCODE_REGULATORY_PROFILES:
+        if not self.encode_regulatory_offered:
             disabled |= ENCODE_REGULATORY_TOOLS
         if not self.sandbox_enabled:
             # only run_analysis: list_capabilities and read_artifact are inert without a

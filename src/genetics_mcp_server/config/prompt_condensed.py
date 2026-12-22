@@ -91,17 +91,22 @@ In SQL on `ccre_v` and `ccre_gene_links_v`, name the columns, never `SELECT *` â
 """
 
 
-def on_encode_profile(text: str) -> Callable[[], str | None]:
-    """A render that emits `text` only on a profile that serves the hub.
+ENCODE_HUB_SDK_RULE = """
+In a script, `genetics.regulatory_elements_by_variant(...)` and `genetics.regulatory_elements_by_gene(gene)` are the first choice over `sql()` on these views: the gene method also finds genes rE2G stores under an older symbol (ATP5PO is stored as ATP5O), which a query on the current symbol misses.
+"""
 
-    The tool list cannot gate the science or SQL rules: the views are reached from SQL and
-    scripts too, and a finngen prompt must not name views its dataset does not have.
+
+def on_encode_profile(text: str) -> Callable[[], str | None]:
+    """A render that emits `text` only on a deployment that serves the hub.
+
+    The tool list cannot gate the science, SQL or SDK rules: the views are reached from SQL
+    and scripts too, and a prompt must not name views its dataset does not have.
     """
 
     def render() -> str | None:
-        from genetics_mcp_server.config.settings import ENCODE_REGULATORY_PROFILES, get_settings
+        from genetics_mcp_server.config.settings import get_settings
 
-        return text if get_settings().config_profile in ENCODE_REGULATORY_PROFILES else None
+        return text if get_settings().encode_regulatory_offered else None
 
     return render
 
@@ -118,6 +123,13 @@ def encode_hub_blocks() -> tuple[_Block, ...]:
             "",
             requires_any=_fs("query_database", "run_analysis"),
             render=on_encode_profile(ENCODE_HUB_SQL_RULE),
+        ),
+        # the code surface, where the tools are absent by design and the SDK methods stand in
+        _Block(
+            "",
+            requires_all=_fs("run_analysis"),
+            excludes=ENCODE_HUB_TOOLS,
+            render=on_encode_profile(ENCODE_HUB_SDK_RULE),
         ),
     )
 

@@ -793,7 +793,7 @@ class GeneticsClient:
         biosample: str | None = None,
         min_motif_score: int = 0,
     ) -> pl.DataFrame:
-        """ENCODE candidate cis-regulatory elements at or near a variant, as one flat frame.
+        """ENCODE candidate cis-regulatory elements (cCREs) at or near a variant, as one flat frame.
 
         Give `variant` ("21:44057219:G:A" or "21:44057219") or `chrom` + `position` (1-based,
         GRCh38). An element is at the position when `ccre_start < position <= ccre_end`
@@ -828,12 +828,12 @@ class GeneticsClient:
         The `activity_*` and `top_biosamples` columns are summaries computed in SQL, held as
         JSON text (a list-of-struct column is one `write_csv` refuses); decode one with
         `pl.col("top_biosamples").str.json_decode()`. For every biosample of a link, use
-        `sql()` on the ENCODE element-to-gene link view with `UNNEST(biosamples)`, a literal `chr`
-        and a `ccre_start` bound, as its schema doc shows.
+        `sql()` on `ccre_gene_links_v` with `UNNEST(biosamples)`, a literal `chr` and a
+        `ccre_start` bound, as its schema doc shows.
 
         Each call reads about 115 MB from BigQuery (measured on chr21; all three parts are
         fetched whichever is asked for), so a loop over thousands of variants will reach the per-execution scan
-        cap; for that, write one `sql()` join over the ENCODE element view per chromosome.
+        cap; for that, write one `sql()` join over `ccre_v` per chromosome.
         """
         if part not in _REGULATORY_PARTS:
             raise GeneticsUsageError(
@@ -897,7 +897,7 @@ class GeneticsClient:
         min_biosamples: int = 1,
         limit: int = MAX_ROWS,
     ) -> pl.DataFrame:
-        """ENCODE regulatory elements that ENCODE-rE2G predicts regulate a gene, one row per element.
+        """ENCODE cCREs that ENCODE-rE2G predicts regulate a gene, one row per element.
 
         Columns: `gene` (as asked), `re2g_symbol` (the symbol the links are stored under),
         `ccre_id`, `chr`, `ccre_start` (0-based), `ccre_end`, `class`, `distance_to_tss`,
@@ -912,8 +912,8 @@ class GeneticsClient:
         The links and their scores are PREDICTIONS; element `class` is measured. rE2G stores
         some genes under an older symbol; a current symbol with no links is resolved
         through its Ensembl id, and `re2g_symbol` then differs from `gene` (comma-joined
-        when several match). For every biosample of a link, use `sql()` on the ENCODE
-        element-to-gene link view with `UNNEST(biosamples)` and a literal `chr`, as its schema doc
+        when several match). For every biosample of a link, use `sql()` on
+        `ccre_gene_links_v` with `UNNEST(biosamples)` and a literal `chr`, as its schema doc
         shows.
         A truncated result raises rather than returning a prefix.
         """

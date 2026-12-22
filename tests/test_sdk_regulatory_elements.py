@@ -211,8 +211,9 @@ def test_sdk_binds_them_on_daly_only(sdk_for_profile):
         assert not set(SDK_FUNCTIONS) & set(dir(sdk))
 
 
-def test_sdk_gating_table_is_the_tool_profile_rule():
+def test_sdk_gating_table_is_within_the_tool_profile_rule():
     import genetics_mcp_server.sdk as sdk
 
+    # narrower while finngen has no tables: the SDK follows the views, the tools also the flag
     for name in SDK_FUNCTIONS:
-        assert set(sdk._PROFILE_GATED[name]) == set(ENCODE_REGULATORY_PROFILES)
+        assert set(sdk._PROFILE_GATED[name]) <= set(ENCODE_REGULATORY_PROFILES)

@@ -377,8 +377,8 @@ def test_description_separates_prediction_from_measurement(name):
     text = next(t for t in TOOL_DEFINITIONS if t["name"] == name)["description"]
     assert "PREDICTED" in text or "PREDICTIONS" in text
     assert "measured" in text.lower()
-    # the gate is the profile, so the description claims nothing about the data being loaded
-    assert "Available on the daly deployments" in text
+    # the tool is listed only where it is offered, so the description names no deployment
+    assert "daly" not in text and "finngen" not in text
     assert "loaded" not in text
 
 
@@ -391,37 +391,52 @@ def test_by_variant_description_warns_that_one_of_one_is_not_ubiquity():
 
 
 @pytest.mark.parametrize(
-    ("profile", "offered"),
-    [("daly", True), ("finngen", False), (None, False), ("unknown", False)],
+    ("profile", "enabled", "offered"),
+    [
+        ("daly", True, True),
+        ("finngen", True, True),
+        ("daly", False, False),
+        ("finngen", False, False),
+        (None, True, False),
+        ("unknown", True, False),
+    ],
 )
-def test_offered_on_the_daly_profile_only(profile, offered):
-    disabled = Settings(config_profile=profile).disabled_tools
+def test_offered_only_with_the_flag_on_an_allowed_profile(profile, enabled, offered):
+    disabled = Settings(config_profile=profile, encode_regulatory_enabled=enabled).disabled_tools
     names = {t["name"] for t in get_anthropic_tools(code_execution=False, disabled_tools=disabled)}
     assert (ENCODE_REGULATORY_TOOLS <= names) is offered
     assert bool(ENCODE_REGULATORY_TOOLS & names) is offered
 
 
-def test_profile_set_is_daly():
-    assert ENCODE_REGULATORY_PROFILES == {"daly"}
+def test_profile_set_is_daly_and_finngen():
+    assert ENCODE_REGULATORY_PROFILES == {"daly", "finngen"}
 
 
-def test_reads_config_profile_from_the_environment(monkeypatch):
-    monkeypatch.setenv("CONFIG_PROFILE", "daly")
-    assert not ENCODE_REGULATORY_TOOLS & Settings().disabled_tools
+def test_reads_profile_and_flag_from_the_environment(monkeypatch):
     monkeypatch.setenv("CONFIG_PROFILE", "finngen")
+    monkeypatch.setenv("ENCODE_REGULATORY_ENABLED", "true")
+    assert not ENCODE_REGULATORY_TOOLS & Settings().disabled_tools
+    monkeypatch.setenv("ENCODE_REGULATORY_ENABLED", "false")
     assert ENCODE_REGULATORY_TOOLS <= Settings().disabled_tools
+    # unset means off
+    monkeypatch.delenv("ENCODE_REGULATORY_ENABLED")
+    assert ENCODE_REGULATORY_TOOLS <= Settings().disabled_tools
+    monkeypatch.setenv("ENCODE_REGULATORY_ENABLED", "true")
     monkeypatch.delenv("CONFIG_PROFILE")
     assert ENCODE_REGULATORY_TOOLS <= Settings().disabled_tools
 
 
-@pytest.mark.parametrize(("profile", "registered"), [("daly", True), ("finngen", False)])
-def test_mcp_registration_follows_the_profile(executor, profile, registered):
+@pytest.mark.parametrize(
+    ("profile", "enabled", "registered"),
+    [("daly", True, True), ("finngen", True, True), ("daly", False, False)],
+)
+def test_mcp_registration_follows_profile_and_flag(executor, profile, enabled, registered):
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP("test")
     if not hasattr(server, "_tool_manager"):
         pytest.skip("FastMCP version exposes no _tool_manager; cannot introspect tools")
-    disabled = Settings(config_profile=profile).disabled_tools
+    disabled = Settings(config_profile=profile, encode_regulatory_enabled=enabled).disabled_tools
     register_mcp_tools(server, executor, disabled_tools=disabled)
     names = set(server._tool_manager._tools)
     assert (ENCODE_REGULATORY_TOOLS <= names) is registered

@@ -6,6 +6,7 @@
       "CELL_TYPE_EXPRESSION_ENABLED": "true",
       "CONFIG_PROFILE": "daly",
       "ENABLE_SUBAGENTS": "false",
+      "ENCODE_REGULATORY_ENABLED": "true",
       "PROTEIN_STRUCTURE_ENABLED": "true",
       "SANDBOX_ENABLED": "true"
     },
@@ -567,6 +568,7 @@
       "CELL_TYPE_EXPRESSION_ENABLED": "true",
       "CONFIG_PROFILE": "daly",
       "ENABLE_SUBAGENTS": "false",
+      "ENCODE_REGULATORY_ENABLED": "true",
       "PROTEIN_STRUCTURE_ENABLED": "true"
     },
     "deployed_flags_unset": [

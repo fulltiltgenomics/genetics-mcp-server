@@ -68,6 +68,7 @@ _DISABLED_TOOLS_ENV_VARS = (
     "ALPHAGENOME_API_KEY",
     "CELL_TYPE_EXPRESSION_ENABLED",
     "PROTEIN_STRUCTURE_ENABLED",
+    "ENCODE_REGULATORY_ENABLED",
     "CONFIG_PROFILE",
 )
 
@@ -87,7 +88,9 @@ _DISABLED_TOOLS_ENV_VARS = (
 # from the protein structure release pointer: "false" where the pointer is empty. The
 # baseline records a daly deployment that sets the pointer — on, for both surfaces, so the
 # chat backend offers the protein structure tools and /mcp withholds them by `_mcp_disabled`
-# alone.
+# alone. ENCODE_REGULATORY_ENABLED is rendered into both manifests from the
+# encode_regulatory_enabled tfvar; the baseline records a daly deployment that has the hub
+# loaded, so both surfaces offer the regulatory-element tools.
 DEPLOYED_FLAGS: dict[str, dict[str, str]] = {
     "chat_backend": {
         "SANDBOX_ENABLED": "true",
@@ -96,12 +99,14 @@ DEPLOYED_FLAGS: dict[str, dict[str, str]] = {
         "ALPHAGENOME_API_KEY": "configured",
         "CELL_TYPE_EXPRESSION_ENABLED": "true",
         "PROTEIN_STRUCTURE_ENABLED": "true",
+        "ENCODE_REGULATORY_ENABLED": "true",
         "CONFIG_PROFILE": "daly",
     },
     "mcp_server": {
         "ENABLE_SUBAGENTS": "false",
         "CELL_TYPE_EXPRESSION_ENABLED": "true",
         "PROTEIN_STRUCTURE_ENABLED": "true",
+        "ENCODE_REGULATORY_ENABLED": "true",
         "CONFIG_PROFILE": "daly",
     },
 }

@@ -1528,16 +1528,17 @@ class TestPseudoCredibleSetCaveatIsKeyedOnTheRegistryFlag:
 
 
 @pytest.mark.parametrize("variant", _ALL_VARIANTS)
-class TestEncodeHubIsGatedOnTheProfile:
-    """The hub's guidance follows its tools and views onto the daly profile and nowhere else.
+class TestEncodeHubIsGatedOnProfileAndFlag:
+    """The hub's guidance follows its tools and views: an allowed profile (daly, finngen) on a
+    deployment whose ENCODE_REGULATORY_ENABLED says the tables are loaded, and nowhere else.
 
-    The science and SQL blocks name no tool, so the tool list cannot keep them off a finngen
-    prompt; only the profile render does, and `tool_names=None` (every block) has to honour it
-    too.
+    The science, SQL and SDK blocks name no tool, so the tool list cannot keep them off a
+    deployment without the hub; only the render does, and `tool_names=None` (every block) has
+    to honour it too.
     """
 
-    # "ENCODE" alone is not a marker: other blocks cite ENCODE as a source. The last two are
-    # one each from the tool and SQL rules, so dropping either block's profile check fails
+    # "ENCODE" alone is not a marker: other blocks cite ENCODE as a source. The last three are
+    # one each from the tool, SQL and SDK rules, so dropping any block's gate fails
     MARKERS = (
         "Regulatory Hub",
         "ccre",
@@ -1548,23 +1549,25 @@ class TestEncodeHubIsGatedOnTheProfile:
         "encode_biosamples",
         "get_regulatory_elements",
         "biosample_id",
+        "ATP5O",
     )
 
     @pytest.fixture
-    def profile(self, monkeypatch):
+    def deployment(self, monkeypatch):
         from genetics_mcp_server.config.settings import get_settings
 
-        def set_profile(name):
+        def set_deployment(name, enabled=True):
             if name is None:
                 monkeypatch.delenv("CONFIG_PROFILE", raising=False)
             else:
                 monkeypatch.setenv("CONFIG_PROFILE", name)
+            monkeypatch.setenv("ENCODE_REGULATORY_ENABLED", "true" if enabled else "false")
             get_settings.cache_clear()
-            # the profile's gate alone: this environment's other flags would also strip the
+            # the hub's gate alone: this environment's other flags would also strip the
             # SQL paths and hide the SQL rule
             return Settings().disabled_tools & ENCODE_REGULATORY_TOOLS
 
-        yield set_profile
+        yield set_deployment
         monkeypatch.undo()
         get_settings.cache_clear()
 
@@ -1574,16 +1577,25 @@ class TestEncodeHubIsGatedOnTheProfile:
             yield default_system_prompt("FinnGenie", tool_names=names, variant=variant)
         yield default_system_prompt("FinnGenie", tool_names=None, variant=variant)
 
-    @pytest.mark.parametrize("name", ["finngen", None, "unknown"])
-    def test_absent_off_the_daly_profile(self, variant, profile, name):
-        for prompt in self._prompts(profile(name), variant):
+    @pytest.mark.parametrize("name", [None, "unknown"])
+    def test_absent_off_the_allowed_profiles_even_with_the_flag(self, variant, deployment, name):
+        for prompt in self._prompts(deployment(name), variant):
             assert not [m for m in self.MARKERS if m in prompt]
 
-    def test_present_on_daly_with_the_tool_rule_only_where_the_tools_are(self, variant, profile):
-        disabled = profile("daly")
+    @pytest.mark.parametrize("name", ["daly", "finngen"])
+    def test_absent_on_an_allowed_profile_with_the_flag_off(self, variant, deployment, name):
+        for prompt in self._prompts(deployment(name, enabled=False), variant):
+            assert not [m for m in self.MARKERS if m in prompt]
+
+    @pytest.mark.parametrize("name", ["daly", "finngen"])
+    def test_present_with_each_rule_only_on_its_surface(self, variant, deployment, name):
+        disabled = deployment(name)
         code, nocode, every = self._prompts(disabled, variant)
         for prompt in (code, nocode, every):
             assert "### ENCODE Regulatory Hub" in prompt
             assert "COUNT(DISTINCT biosample_id)" in prompt
         assert "`get_regulatory_elements_by_variant` pads" in nocode
         assert "`get_regulatory_elements_by_variant` pads" not in code
+        # the code surface has no hub tools, so the SDK methods are what it is pointed at
+        assert "`genetics.regulatory_elements_by_gene(gene)`" in code
+        assert "ATP5O" not in nocode
