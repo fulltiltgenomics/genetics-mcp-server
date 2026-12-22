@@ -1697,6 +1697,14 @@ every response, which meant it asserted coverage it could not observe: three
 them no header. The transport now advertises only for paths in `_ADVERTISING_PATHS`,
 re-derived from that repo, so an endpoint that does not advertise fails this suite.
 
+A named column is still not a typed one. On the db-api half, a column that is NULL in every
+row, and every column of a zero-row result, infers as polars `Null`, which fails a boolean
+filter, a `.str` call or a join. db-api reports BigQuery's type per column
+(`column_types`); the executor forwards it only when `expose_columns` is set, and
+`sdk/client.py::_typed` casts the `Null` columns to it. Populated columns keep their
+inferred dtype. The results-api half has no type source, so its all-null and empty columns
+stay `Null`.
+
 ### URL path segments
 
 `sql_safety` guards the six SQL slots; the ~59 other caller-controlled values are interpolated

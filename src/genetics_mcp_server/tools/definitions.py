@@ -1126,7 +1126,7 @@ The links are PREDICTIONS (rE2G, a thresholded enhancer-gene model), not measure
         "group": "lookup",
         # the per-trait half of the catalogue; see list_datasets
         "sdk_replaceable": False,
-        "description": "Get the harmonized per-trait metadata of one resource: every phenotype/study it serves with its trait name, sample sizes, author and date, and (for collections like eQTL Catalogue) the sub-studies. Use this after list_datasets when the question is about a resource's contents — which traits exist, how many, what a trait code means, or how large a study is. For a multi-cohort meta-analysis resource such as finngen_mvp_ukbb_aou each row also carries `contributing_cohorts` (the ancestry-split cohorts that went into that trait's result, e.g. fg, aou_eur, mvp_afr, ukbb_eur; it differs per trait, unlike the dataset-level `cohorts` of list_datasets), `cohort_families` (fg/aou/mvp/ukbb) and `n_by_cohort` ({cohort: {n_cases, n_controls}}; for a quantitative trait only n_cases is present and it is the whole sample size, not a case count). list_datasets gives dataset-level aggregates; this gives the per-trait rows behind them. For one named trait pass its code in `phenotypes`: a large resource is truncated by the row cap before an alphabetically late code.",
+        "description": "Get the harmonized per-trait metadata of one resource: every phenotype/study it serves with its trait name, sample sizes, author and date, and (for collections like eQTL Catalogue) the sub-studies. Use this after list_datasets when the question is about a resource's contents — which traits exist, how many, what a trait code means, or how large a study is. For a multi-cohort meta-analysis resource such as finngen_mvp_ukbb_aou each row also carries `contributing_cohorts` (the ancestry-split cohorts that went into that trait's result, e.g. fg, aou_eur, mvp_afr, ukbb_eur; it differs per trait, unlike the dataset-level `cohorts` of list_datasets), `cohort_families` (fg/aou/mvp/ukbb) and `n_by_cohort` ({cohort: {n_cases, n_controls}}; for a quantitative trait only n_cases is present and it is the whole sample size, not a case count). For a resource of user-run GWAS each row also carries `has_credible_sets` and `has_hla`: whether THAT run was fine-mapped and HLA-tested, which differs run by run — a run without them has no credible sets or HLA results to fetch. list_datasets gives dataset-level aggregates; this gives the per-trait rows behind them. For one named trait pass its code in `phenotypes`: a large resource is truncated by the row cap before an alphabetically late code.",
         "parameters": {
             "resource": {
                 "type": "string",
@@ -2399,7 +2399,10 @@ CODE_EXECUTION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "every one of them to the slowest — split independent work across separate "
             "calls.\n\n"
             "Write the script against the `genetics` SDK — `import genetics` — and call "
-            "list_capabilities first for the exact signatures rather than guessing. PRINT "
+            "list_capabilities first for the exact signatures rather than guessing. Besides "
+            "the SDK the sandbox has polars, numpy, scipy, matplotlib, pypdf and xlsxwriter "
+            "and nothing else: no pandas (every SDK frame is polars), no pyarrow (so no "
+            "`to_pandas`, `to_arrow` or parquet), and no shell or subprocess. PRINT "
             "EVERYTHING YOU WANT TO SEE: only the "
             "script's output comes back (stdout and stderr interleaved, capped at 64 KiB with "
             "the middle elided). The value of the last expression is not returned.\n\n"

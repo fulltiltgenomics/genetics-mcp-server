@@ -36,8 +36,45 @@ MAX_ROWS = ToolExecutor._MAX_SQL_LIMIT
 _REGION_RE = re.compile(r"^(?:chr)?([0-9]+|[XYxy]|MT|mt)[:_-](\d+)[-_](\d+)$")
 
 
+# BigQuery scalar types as db-api reports them -> the dtype their JSON values infer to.
+# Anything absent (NUMERIC, DATE, BYTES, ... all serialized as strings, and ARRAY / RECORD,
+# which have no flat dtype) is left as inferred.
+_BQ_DTYPES = {
+    "STRING": pl.String,
+    "INTEGER": pl.Int64,
+    "INT64": pl.Int64,
+    "FLOAT": pl.Float64,
+    "FLOAT64": pl.Float64,
+    "BOOLEAN": pl.Boolean,
+    "BOOL": pl.Boolean,
+}
+
+
+def _typed(frame: pl.DataFrame, columns: list[str], types: list[str] | None) -> pl.DataFrame:
+    """Give the columns polars could not type the type BigQuery reports for them.
+
+    A column that is NULL in every row, or any column of a result with no rows, is inferred
+    as dtype Null, and a script written against the schema docs then fails on a result that
+    merely found nothing: `filter(pl.col("is_significant"))` needs Boolean, a join key or a
+    `.str` call needs String. Only Null columns are touched — a populated column keeps what
+    its values inferred to, so a mismatch between the reported type and the data can never
+    turn values into nulls here.
+    """
+    if not types or len(types) != len(columns):
+        return frame
+    casts = [
+        pl.col(name).cast(_BQ_DTYPES[kind])
+        for name, kind in zip(columns, types)
+        if kind in _BQ_DTYPES and frame.schema.get(name) == pl.Null
+    ]
+    return frame.with_columns(casts) if casts else frame
+
+
 def _frame(
-    rows: Any, columns: list[str] | None = None, empty_columns: list[str] | None = None
+    rows: Any,
+    columns: list[str] | None = None,
+    empty_columns: list[str] | None = None,
+    types: list[str] | None = None,
 ) -> pl.DataFrame:
     """Build a DataFrame from either row dicts or positional rows plus column names.
 
@@ -72,14 +109,18 @@ def _frame(
         # an empty result still has a schema: a script filtering on a column must get an
         # empty frame, not ColumnNotFoundError, when the gene simply has no hits
         if not rows:
-            return pl.DataFrame({c: [] for c in columns})
+            return _typed(pl.DataFrame({c: [] for c in columns}), columns, types)
         if isinstance(rows, dict):
             rows = [rows]
         if isinstance(rows[0], dict):
             # `columns` still decides order and schema; the dicts are re-flattened against
             # it rather than trusted to iterate in the query's column order
             rows = [[row.get(c) for c in columns] for row in rows]
-        return pl.DataFrame(rows, schema=columns, orient="row", infer_schema_length=None)
+        return _typed(
+            pl.DataFrame(rows, schema=columns, orient="row", infer_schema_length=None),
+            columns,
+            types,
+        )
     if not rows:
         return pl.DataFrame()
     if isinstance(rows, dict):
@@ -272,6 +313,7 @@ class GeneticsClient:
             payload.get(key) or [],
             columns=payload.get("columns"),
             empty_columns=payload.get("column_names"),
+            types=payload.get("column_types"),
         )
 
     @staticmethod
@@ -332,6 +374,10 @@ class GeneticsClient:
         phenotype — credible sets for one trait (needs `resource`, default finngen);
                     with `credible_set_id`, the variants of that one set;
                     with `leads_only=True`, one lead variant per set
+
+        Rows identify the variant by `chr`, `pos`, `ref`, `alt`: there is no `variant` column,
+        so build one (`pl.concat_str(["chr", "pos", "ref", "alt"], separator=":")`) before
+        joining to a frame that has it.
         """
         data_types = _csv(data_types)
         if credible_set_id is not None:
@@ -1007,6 +1053,10 @@ class GeneticsClient:
     ) -> pl.DataFrame:
         """Variant annotations (consequence, AF, gene) for one variant, a region, a gene or a batch.
 
+        Rows identify the variant by `chr`, `pos`, `ref`, `alt`: there is no `variant` column,
+        so build one (`pl.concat_str(["chr", "pos", "ref", "alt"], separator=":")`) before
+        joining to a frame that has it.
+
         The columns depend on `source`: finngen rows carry AF, AC_Het/AC_Hom, rsid and the
         exome/genome enrichment values. AC_Het and AC_Hom count alt ALLELES, not people: a
         homozygote adds 2 to AC_Hom, so homozygous individuals = AC_Hom / 2 and carriers =
@@ -1311,6 +1361,12 @@ class GeneticsClient:
     ) -> pl.DataFrame:
         """Summary statistics, for explicit variant-phenotype pairs or for a whole region.
 
+        Rows identify the variant by `chr`, `pos`, `ref`, `alt`: there is no `variant` column,
+        so build one (`pl.concat_str(["chr", "pos", "ref", "alt"], separator=":")`) before
+        joining to a frame that has it. The statistics columns
+        differ by resource and data type (`af_cases`, `info`, `rsids`, `nearest_genes` are
+        each present on some and absent on others), so read `frame.columns` first.
+
         Rows of data type `gwas_recessive` carry `ac_het` and `ac_hom`. They are the variant
         annotation's counts, not the endpoint's: alt ALLELES across the whole genotyped
         cohort, identical for every endpoint and not split by case status. A homozygote adds
@@ -1350,7 +1406,14 @@ class GeneticsClient:
         `window` (neighbourhood scan only, default 1_500_000) is the TOTAL span centred on
         `variant`, not a per-side flank as in the by-gene calls: a partner farther than
         window/2 away is silently absent, not "below threshold" and not cut by a row cap. To
-        build an LD matrix over a set of variants, pass at least twice their full span.
+        build an LD matrix over a set of variants, pass at least twice their full span. The
+        LD server refuses a window outside 100_000 to 5_000_000, so a set spanning more
+        than half the upper bound cannot be covered from one anchor.
+
+        Every call is one request of a second or two, so a matrix built from pairwise
+        `ld(a, b)` calls over n variants costs n*(n-1)/2 of them and a few dozen variants
+        exhaust the execution's wall clock: scan the neighbourhood of each variant instead
+        and read the pairs out of those frames.
 
         WHICH STATISTICS COME BACK depends on the panel, and `ld_panels()` says which panels
         this deployment serves. The LD server's panels (`sisu42`, the default) carry `r2` and
@@ -1424,7 +1487,10 @@ class GeneticsClient:
         rsids: str | list[str] | None = None,
         limit: int | None = None,
     ) -> pl.DataFrame:
-        """Fuzzy search over the phenotype/gene index, or rsID -> variant id lookup."""
+        """Fuzzy search over the phenotype/gene index, or rsID -> variant id lookup.
+
+        `limit` is per query term and the index refuses one above 100.
+        """
         if rsids is not None:
             _reject("search(rsids=...)", query=query, limit=limit)
             return self._rows(
@@ -1440,7 +1506,7 @@ class GeneticsClient:
             raise GeneticsUsageError(f"kind must be 'phenotypes' or 'genes', got {kind!r}")
         return self._rows(result, key="results")
 
-    async def sql(self, query: str, *, max_rows: int = 100_000) -> pl.DataFrame:
+    async def sql(self, query: str, *, max_rows: int | None = None) -> pl.DataFrame:
         """Run read-only SQL against the genetics BigQuery views.
 
         The db-api rejects anything that is not a plain SELECT over the exposed views, so
@@ -1471,7 +1537,7 @@ class GeneticsClient:
         on an all-empty or zero-row result and on a field name shared with a top-level
         column; `write_ndjson` or `write_parquet` take nested columns if one must be kept.
         """
-        return await self._query(query, max_rows=max_rows)
+        return await self._query(query, max_rows=MAX_ROWS if max_rows is None else max_rows)
 
     async def _query(self, query: str, *, max_rows: int = 100_000) -> pl.DataFrame:
         # the executor and not self.sql(): every public method is audited, and a typed
@@ -1483,7 +1549,11 @@ class GeneticsClient:
             await self._executor.query_database(query, max_rows=max_rows, strip_limit=False)
         )
         self._check_truncation(result)
-        return _frame(result.get("rows") or [], columns=result.get("columns") or None)
+        return _frame(
+            result.get("rows") or [],
+            columns=result.get("columns") or None,
+            types=result.get("column_types"),
+        )
 
     # ------------------------------------------------------------------ code -> name
 

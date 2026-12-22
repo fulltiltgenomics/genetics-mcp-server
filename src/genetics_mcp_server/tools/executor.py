@@ -1023,6 +1023,8 @@ class ToolExecutor:
             payload["columns"] = query_result.get("columns", [])
             payload["capped_by_server"] = query_result.get("capped_by_server", False)
             payload["server_row_cap"] = query_result.get("server_row_cap")
+            if query_result.get("column_types"):
+                payload["column_types"] = query_result["column_types"]
         return payload
 
     @staticmethod
@@ -1206,6 +1208,9 @@ class ToolExecutor:
             }
             if download_data:
                 result["_download_data"] = download_data
+            # only for the SDK, like `column_names`: the model has no use for it
+            if self._expose_columns and data.get("column_types"):
+                result["column_types"] = data["column_types"]
 
             return result
         except Exception as e:

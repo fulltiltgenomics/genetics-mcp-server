@@ -306,6 +306,65 @@ async def test_sql_with_no_rows_keeps_the_column_names():
     assert frame.height == 0
 
 
+async def test_sql_types_the_columns_polars_could_not_infer():
+    """An all-NULL column and every column of an empty result infer as dtype Null, which
+    fails a boolean filter, a `.str` call and a join on results that merely found nothing."""
+    types = ["STRING", "BOOLEAN", "FLOAT", "ARRAY<STRING>"]
+    columns = ["variant", "is_significant", "score", "tags"]
+    client, _ = make_client(
+        {
+            "success": True,
+            "columns": columns,
+            "column_types": types,
+            "rows": [["1:1:A:T", None, 1, None], ["1:2:A:T", None, 2, None]],
+        }
+    )
+    frame = await client.sql("SELECT 1 FROM variant_effect_v")
+    assert frame.schema["is_significant"] == pl.Boolean
+    assert frame.filter(pl.col("is_significant")).height == 0
+    # a populated column keeps what its values inferred to; an ARRAY has no flat dtype
+    assert frame.schema["score"] == pl.Int64
+    assert frame.schema["tags"] == pl.Null
+
+    client, _ = make_client(
+        {"success": True, "columns": columns, "column_types": types, "rows": []}
+    )
+    empty = await client.sql("SELECT 1 FROM variant_effect_v LIMIT 0")
+    assert [empty.schema[c] for c in columns[:3]] == [pl.String, pl.Boolean, pl.Float64]
+
+
+async def test_typed_methods_get_the_column_types_end_to_end():
+    """db-api -> query_database -> _query_metadata -> _frame, unfaked in between."""
+    client, executor = _client_over_real_executor(
+        {
+            "columns": ["variant", "is_significant"],
+            "column_types": ["STRING", "BOOLEAN"],
+            "rows": [["1:1:A:T", None]],
+            "total_rows": 1,
+            "bytes_processed": 10,
+            "truncated": False,
+            "max_rows_applied": 25_000,
+        }
+    )
+    # the SDK's own executor asks for column metadata; the helper's injected one does not
+    executor._expose_columns = True
+    try:
+        frame = await client.variant_effect(gene="APOE")
+        assert frame.schema["is_significant"] == pl.Boolean
+    finally:
+        await executor.close()
+
+
+async def test_column_types_stay_out_of_the_model_payload():
+    client, executor = _client_over_real_executor(
+        {"columns": ["x"], "column_types": ["INTEGER"], "rows": [[1]], "total_rows": 1}
+    )
+    try:
+        assert "column_types" not in await executor.query_database("SELECT x FROM credible_sets_v")
+    finally:
+        await executor.close()
+
+
 async def test_phenotypes_builds_one_query_over_phenotypes_v_keyed_on_the_code():
     client, executor = make_client(
         {

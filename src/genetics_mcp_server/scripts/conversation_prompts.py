@@ -173,6 +173,15 @@ ran (the user's rate limit or a size cap). The assistant never saw that message:
 the conversation without it, and do not report the missing reply as an issue or let it
 lower the score. A conversation consisting only of refused messages is "unfinished".
 
+The assistant works with summary-level results. It is instructed NOT to answer from the
+FinnGen Handbook's pages on individual-level data and the Sandbox (what individual-level
+files, registers, measurements or precomputed scores exist there, what their columns
+mean, how to run a pipeline on them) and to point the user to those pages instead. When
+it does that, it followed its instructions: do not report it under "issues" as an
+unresolved question, weak grounding or an incomplete answer, and do not lower the score
+for it. Naming the right page is the complete answer to that part. It IS an issue if the
+assistant answers such a question from memory instead, or points nowhere.
+
 First, classify the conversation's DISPOSITION (what kind of outcome it was). Pick
 exactly one:
 - good_answer: the assistant gave a good, complete answer to an answerable question.
