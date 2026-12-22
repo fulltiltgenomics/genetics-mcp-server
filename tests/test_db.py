@@ -132,6 +132,26 @@ class TestChatHistoryDB:
         retrieved = chat_history_db.get_session(session.id, "user@example.com")
         assert retrieved.title == "Test Chat"
 
+    def test_rename_is_not_activity(self, chat_history_db):
+        """updated_at orders the sidebar and bounds a project's memory window."""
+        session = chat_history_db.create_session("user@example.com")
+        stale = "2020-01-01 00:00:00"
+        chat_history_db._conn.execute(
+            "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (stale, session.id)
+        )
+        chat_history_db._conn.commit()
+
+        def stored_updated_at():
+            return chat_history_db._conn.execute(
+                "SELECT updated_at FROM chat_sessions WHERE id = ?", (session.id,)
+            ).fetchone()[0]
+
+        chat_history_db.update_session(session.id, "user@example.com", title="Renamed")
+        assert stored_updated_at() == stale
+
+        chat_history_db.update_session(session.id, "user@example.com", rating=4)
+        assert stored_updated_at() != stale
+
     def test_update_session_rating(self, chat_history_db):
         """Test updating session rating."""
         session = chat_history_db.create_session("user@example.com")

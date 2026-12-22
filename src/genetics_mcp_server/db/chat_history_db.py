@@ -601,7 +601,10 @@ class ChatHistoryDB(ThreadLocalDB):
         if not updates:
             return False
 
-        updates.append("updated_at = CURRENT_TIMESTAMP")
+        # a title change alone is not activity: updated_at orders the sidebar, bounds a
+        # project's memory window and marks a session for re-analysis
+        if rating is not None or comment is not None:
+            updates.append("updated_at = CURRENT_TIMESTAMP")
         params.extend([session_id, user_id])
 
         conn = self._conn

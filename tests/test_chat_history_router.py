@@ -121,6 +121,30 @@ class TestSessionEndpoints:
         get_resp = client_with_auth.get(f"/chat/v1/chat/sessions/{session_id}")
         assert get_resp.json()["title"] == "Test Chat Title"
 
+    def test_update_session_title_is_trimmed(self, client_with_auth):
+        session_id = client_with_auth.post("/chat/v1/chat/sessions", json={}).json()["id"]
+
+        response = client_with_auth.put(
+            f"/chat/v1/chat/sessions/{session_id}", json={"title": "  APOE notes \n"}
+        )
+
+        assert response.status_code == 200
+        get_resp = client_with_auth.get(f"/chat/v1/chat/sessions/{session_id}")
+        assert get_resp.json()["title"] == "APOE notes"
+
+    @pytest.mark.parametrize("title", ["", "   ", "x" * 201])
+    def test_update_session_rejects_unusable_title(self, client_with_auth, title):
+        session_id = client_with_auth.post("/chat/v1/chat/sessions", json={}).json()["id"]
+        client_with_auth.put(f"/chat/v1/chat/sessions/{session_id}", json={"title": "Kept"})
+
+        response = client_with_auth.put(
+            f"/chat/v1/chat/sessions/{session_id}", json={"title": title}
+        )
+
+        assert response.status_code == 422
+        get_resp = client_with_auth.get(f"/chat/v1/chat/sessions/{session_id}")
+        assert get_resp.json()["title"] == "Kept"
+
     def test_update_session_rating(self, client_with_auth):
         """Test updating session rating."""
         create_resp = client_with_auth.post("/chat/v1/chat/sessions", json={})
@@ -835,6 +859,28 @@ class TestGenerateTitle:
         # a 3-6 word title needs no reasoning, and thinking would eat max_tokens
         kwargs = anthropic_client.messages.create.call_args.kwargs
         assert kwargs["thinking"] == {"type": "disabled"}
+
+    def test_rename_during_generation_wins(self, client_with_auth, test_db):
+        session_id = self._session_with_message(client_with_auth)
+        owner = test_db._conn.execute(
+            "SELECT user_id FROM chat_sessions WHERE id = ?", (session_id,)
+        ).fetchone()[0]
+        anthropic_client = self._mock_anthropic([MagicMock(type="text", text="Generated Title")])
+
+        def rename_while_generating(**_kwargs):
+            # the test client cannot be re-entered from inside the request it is serving
+            assert test_db.update_session(session_id, owner, title="My own name")
+            return anthropic_client.messages.create.return_value
+
+        anthropic_client.messages.create.side_effect = rename_while_generating
+
+        with patch("anthropic.Anthropic", return_value=anthropic_client):
+            resp = client_with_auth.post(f"/chat/v1/chat/sessions/{session_id}/generate-title")
+
+        assert resp.status_code == 200
+        assert resp.json()["title"] == "My own name"
+        get_resp = client_with_auth.get(f"/chat/v1/chat/sessions/{session_id}")
+        assert get_resp.json()["title"] == "My own name"
 
     def test_text_free_response_falls_back_to_first_message(self, client_with_auth):
         """All budget spent on thinking must not store an empty title."""

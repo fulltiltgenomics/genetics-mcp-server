@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from genetics_mcp_server.auth import auth_required
 from genetics_mcp_server.config import get_settings, model_rejects_disabled_thinking
@@ -36,6 +36,8 @@ from genetics_mcp_server.turns import get_turn_registry
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+MAX_TITLE_LENGTH = 200
 
 
 # --- Pydantic Models ---
@@ -72,9 +74,20 @@ class SessionCreateResponse(BaseModel):
 class SessionUpdateRequest(BaseModel):
     """Request to update session metadata."""
 
-    title: Optional[str] = None
+    title: Optional[str] = Field(None, max_length=MAX_TITLE_LENGTH)
     rating: Optional[int] = Field(None, ge=1, le=5)
     comment: Optional[str] = None
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            # an empty title would make the sidebar fall back to the message preview
+            raise ValueError("title must not be blank")
+        return value
 
 
 class MessageResponse(BaseModel):
@@ -928,6 +941,19 @@ async def rate_message(
 # --- Title Generation ---
 
 
+def _store_generated_title(db, session, title: str) -> str:
+    """Save a generated title and return the title the session ends up with.
+
+    session is the row as read before generation started: a title that changed since then
+    is the user's own rename, and it wins.
+    """
+    current = db.get_session(session.id, session.user_id)
+    if current is not None and current.title != session.title:
+        return current.title or title
+    db.update_session(session.id, session.user_id, title=title)
+    return title
+
+
 @router.post(
     "/chat/sessions/{session_id}/generate-title",
     summary="Generate a title using LLM",
@@ -988,8 +1014,7 @@ async def generate_title(
             # storing an empty title
             raise ValueError(f"model returned no title text (stop_reason={response.stop_reason})")
 
-        # save title to database
-        db.update_session(session_id, user, title=title)
+        title = _store_generated_title(db, session, title)
         logger.info(f"Title generated for session {session_id}: {title}")
 
         return TitleGenerateResponse(title=title)
@@ -1002,8 +1027,7 @@ async def generate_title(
             fallback_title = (
                 first_msg.content[:40] + "..." if len(first_msg.content) > 40 else first_msg.content
             )
-            db.update_session(session_id, user, title=fallback_title)
-            return TitleGenerateResponse(title=fallback_title)
+            return TitleGenerateResponse(title=_store_generated_title(db, session, fallback_title))
         raise HTTPException(status_code=500, detail="Failed to generate title")
 
 
