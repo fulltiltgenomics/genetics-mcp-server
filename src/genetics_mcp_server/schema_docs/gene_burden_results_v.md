@@ -81,8 +81,7 @@ ORDER BY mlog10p_burden DESC
 ### pLoF burden hits for a disease. Trait names are source-specific strings, so match them case-insensitively rather than assuming an exact label. Genome-wide, so no chr predicate; the narrow column list is what keeps it under the cap.
 
 ```sql
-SELECT gene, annotation, trait, mlog10p_burden, beta, se,
-       n_cases, n_controls, total_variants
+SELECT gene, annotation, trait, mlog10p_burden, beta, n_cases, n_controls
 FROM gene_burden_results_v
 WHERE dataset = 'genebass' AND annotation = 'pLoF'
   AND LOWER(trait) LIKE '%crohn%'

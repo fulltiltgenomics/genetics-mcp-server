@@ -30,10 +30,9 @@ PROTEIN_STRUCTURE_TOOLS = frozenset(
 
 
 # the same two-step gate as above, with ENCODE_REGULATORY_ENABLED as the deployment's opt-in.
-# finngen is listed ahead of its data: the four views (datasets.yaml) and the SDK gate stay
-# daly-only, because the deploy's example-scan preflight checks every view a profile exposes
-# and would refuse finngen deploys until the tables exist. Turning the hub on for finngen also
-# takes widening both to finngen once the tables are loaded there
+# the four views (datasets.yaml) and the SDK gate follow the profile alone: the deploy's
+# example-scan preflight checks every view a profile exposes, so a profile joins them only
+# once its tables are loaded
 ENCODE_REGULATORY_PROFILES = frozenset({"daly", "finngen"})
 ENCODE_REGULATORY_TOOLS = frozenset(
     {

@@ -5,10 +5,12 @@
   ],
   "views": {
     "ccre_gene_links_v": [
-      "daly"
+      "daly",
+      "finngen"
     ],
     "ccre_v": [
-      "daly"
+      "daly",
+      "finngen"
     ],
     "cellxgene_datasets_v": [
       "daly",
@@ -31,14 +33,16 @@
       "finngen"
     ],
     "encode_biosamples_v": [
-      "daly"
+      "daly",
+      "finngen"
     ],
     "missense_residue_v": [
       "daly",
       "finngen"
     ],
     "tf_motif_sites_v": [
-      "daly"
+      "daly",
+      "finngen"
     ]
   }
 }

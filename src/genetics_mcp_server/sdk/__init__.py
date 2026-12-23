@@ -133,8 +133,8 @@ _FUNCTIONS = (
 # literal), which is what keeps the stub and the import surface from disagreeing.
 _PROFILE_GATED = {
     "cell_type_expression": ("daly", "finngen"),
-    "regulatory_elements_by_variant": ("daly",),
-    "regulatory_elements_by_gene": ("daly",),
+    "regulatory_elements_by_variant": ("daly", "finngen"),
+    "regulatory_elements_by_gene": ("daly", "finngen"),
     "protein_models": ("daly", "finngen"),
     "protein_residues": ("daly", "finngen"),
     "protein_features": ("daly", "finngen"),

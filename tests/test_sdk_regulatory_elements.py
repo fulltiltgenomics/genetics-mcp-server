@@ -201,11 +201,12 @@ async def test_by_gene_with_no_links_keeps_its_columns(make):
     assert frame.columns[:3] == ["gene", "re2g_symbol", "ccre_id"]
 
 
-def test_sdk_binds_them_on_daly_only(sdk_for_profile):
-    sdk = sdk_for_profile("daly")
-    assert set(SDK_FUNCTIONS) <= set(sdk.__all__)
-    assert all(callable(getattr(sdk, name)) for name in SDK_FUNCTIONS)
-    for profile in ("finngen", None, "unknown"):
+def test_sdk_binds_them_on_the_profiles_that_hold_the_tables(sdk_for_profile):
+    for profile in ("daly", "finngen"):
+        sdk = sdk_for_profile(profile)
+        assert set(SDK_FUNCTIONS) <= set(sdk.__all__)
+        assert all(callable(getattr(sdk, name)) for name in SDK_FUNCTIONS)
+    for profile in (None, "unknown"):
         sdk = sdk_for_profile(profile)
         assert not set(SDK_FUNCTIONS) & set(sdk.__all__)
         assert not set(SDK_FUNCTIONS) & set(dir(sdk))
@@ -214,6 +215,6 @@ def test_sdk_binds_them_on_daly_only(sdk_for_profile):
 def test_sdk_gating_table_is_within_the_tool_profile_rule():
     import genetics_mcp_server.sdk as sdk
 
-    # narrower while finngen has no tables: the SDK follows the views, the tools also the flag
+    # the SDK follows the views, the tools also the flag
     for name in SDK_FUNCTIONS:
         assert set(sdk._PROFILE_GATED[name]) <= set(ENCODE_REGULATORY_PROFILES)
