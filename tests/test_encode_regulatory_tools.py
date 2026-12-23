@@ -547,6 +547,30 @@ async def test_symbol_only_re2g_knows_resolves_chr_from_the_link_table(executor)
     assert "re2g_symbol" not in result
 
 
+@pytest.mark.parametrize("value", ["blood\n'", "'\tblood", "a" + "'" * 200])
+async def test_whitespace_or_length_hidden_by_an_apostrophe_is_refused(executor, value):
+    # a newline inside the literal is BigQuery's "Unclosed string literal", not a refusal
+    result = await executor.get_regulatory_elements_by_variant("21:44057219:G:A", organ=value)
+    assert result["success"] is False and "invalid organ" in result["error"]
+    assert executor.query_database.sql == []
+
+
+async def test_non_decimal_digit_chromosome_is_refused(executor):
+    result = await executor.get_regulatory_elements_by_variant(chrom="\u00b2", position=100)
+    assert result["success"] is False and "invalid chromosome" in result["error"]
+    assert executor.query_database.sql == []
+
+
+async def test_unsafe_symbol_read_back_from_the_link_table_is_refused(executor):
+    executor.query_database = _Recorder(
+        gene_rows=((21, "ENSG00000241837"),), link_symbols={"ATP5O"}, alt_symbols=("ATP5O'; --",)
+    )
+    result = await executor.get_regulatory_elements_by_gene("ATP5PO")
+    assert result["success"] is False and "ATP5O'; --" in result["error"]
+    # the gene table, the first link query and the alt-symbol lookup; no retry is sent
+    assert len(executor.query_database.sql) == 3
+
+
 async def test_unknown_everywhere_is_still_not_found(executor):
     executor.query_database = _Recorder(gene_rows=())
     result = await executor.get_regulatory_elements_by_gene("NOPE1")

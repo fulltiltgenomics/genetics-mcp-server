@@ -2094,7 +2094,8 @@ class ToolExecutor:
             raise SqlValueError("give either variant (chr:pos:ref:alt) or chrom and position")
         text = str(chrom).strip().upper().removeprefix("CHR")
         text = {"X": "23", "Y": "24"}.get(text, text)
-        if not text.isdigit() or not 1 <= int(text) <= 24:
+        # isdecimal, not isdigit: '²' is a digit that int() refuses
+        if not text.isdecimal() or not 1 <= int(text) <= 24:
             raise SqlValueError(f"invalid chromosome: {chrom!r}. Use 1-22, X (23) or Y (24)")
         try:
             pos = int(str(position).strip())
@@ -2115,13 +2116,17 @@ class ToolExecutor:
         this borrows the LIKE pattern's allow-list and drops the wildcards it adds. Real
         terms also carry an apostrophe ("Peyer's patch"), which is the one character added:
         it is backslash-escaped, and backslash stays outside the allow-list, so an accepted
-        value cannot turn the escape into a closing quote.
+        value cannot turn the escape into a closing quote. The allow-list sees the value twice:
+        with each apostrophe as an allowed placeholder, so the length cap and the whitespace
+        check (a newline inside the literal leaves it unclosed) cover the characters beside
+        it, and without them, so a value of apostrophes alone is refused.
         """
         if not isinstance(value, str):
             raise SqlValueError(f"{name} must be a string, got {type(value).__name__}")
         text = value.strip()
         try:
-            quote_like_pattern(text.replace("'", ""), name=name)
+            for probe in (text.replace("'", "_"), text.replace("'", "")):
+                quote_like_pattern(probe, name=name)
         except SqlValueError:
             raise SqlValueError(
                 f"invalid {name}: {value!r}. Only letters, digits, spaces, apostrophes and "
@@ -2451,7 +2456,10 @@ class ToolExecutor:
             alt = [r[0] for r in alt_r.get("rows") or [] if r and r[0]]
             if alt:
                 stored_symbols = alt
-                alt_lits = quote_literal_list(alt, name="symbol")
+                try:
+                    alt_lits = quote_literal_list(alt, name="symbol")
+                except SqlValueError as e:
+                    return {"success": False, "error": f"link table symbol for {gene}: {e}"}
                 result = await self.query_database(
                     links_sql(f"symbol IN ({alt_lits})"), max_rows=limit
                 )
