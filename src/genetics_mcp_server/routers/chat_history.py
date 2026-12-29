@@ -328,27 +328,12 @@ def excel_to_tsv(content: bytes) -> str:
 # --- Session Endpoints ---
 
 
-@router.get(
-    "/chat/sessions",
-    summary="List user's chat sessions",
-    response_model=list[SessionListItem],
-)
-async def list_sessions(
-    limit: int = 50,
-    user: str = Depends(auth_required),
-):
-    """Get a list of the user's chat sessions, most recent first."""
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
-
-    db = get_chat_history_db()
-    sessions = db.list_sessions(user, limit=limit)
-
+def _session_list_items(db, sessions) -> list[SessionListItem]:
+    """Sessions as the sidebar lists them; an untitled one is previewed by its first user message."""
     result = []
     for session in sessions:
         preview = None
         if not session.title:
-            # get first user message as preview
             preview_text = db.get_first_user_message(session.id)
             if preview_text:
                 preview = preview_text[:80] + "..." if len(preview_text) > 80 else preview_text
@@ -367,6 +352,25 @@ async def list_sessions(
         )
 
     return result
+
+
+@router.get(
+    "/chat/sessions",
+    summary="List user's chat sessions",
+    response_model=list[SessionListItem],
+)
+async def list_sessions(
+    limit: int = 50,
+    user: str = Depends(auth_required),
+):
+    """Get a list of the user's chat sessions, most recent first."""
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    db = get_chat_history_db()
+    sessions = db.list_sessions(user, limit=limit)
+
+    return _session_list_items(db, sessions)
 
 
 @router.post(
@@ -753,28 +757,7 @@ async def list_project_sessions(
     # list_sessions' 50-item default is sized for the unfiled/all-sessions view instead
     sessions = db.list_sessions_in_project(user, project_id, limit=500)
 
-    result = []
-    for session in sessions:
-        preview = None
-        if not session.title:
-            preview_text = db.get_first_user_message(session.id)
-            if preview_text:
-                preview = preview_text[:80] + "..." if len(preview_text) > 80 else preview_text
-
-        result.append(
-            SessionListItem(
-                id=session.id,
-                title=session.title,
-                created_at=session.created_at.isoformat(),
-                updated_at=session.updated_at.isoformat(),
-                preview=preview,
-                rating=session.rating,
-                pinned=session.pinned_at is not None,
-                project_id=session.project_id,
-            )
-        )
-
-    return result
+    return _session_list_items(db, sessions)
 
 
 @router.get(

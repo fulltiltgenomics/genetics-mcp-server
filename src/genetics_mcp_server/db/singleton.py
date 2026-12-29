@@ -3,6 +3,7 @@
 import sqlite3
 import threading
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -18,8 +19,9 @@ class Singleton(type):
 class ThreadLocalDB(metaclass=Singleton):
     """One SQLite file, one connection per thread, opened on that thread's first use.
 
-    A subclass says what schema the file must have (`_init_db`) and whether its
-    connections enforce foreign keys.
+    A subclass says what schema the file must have (`_init_db`), whether its
+    connections enforce foreign keys, and what to do with a transaction found open on
+    entry (`_discard_stale_transaction`).
     """
 
     _foreign_keys = False
@@ -46,3 +48,18 @@ class ThreadLocalDB(metaclass=Singleton):
     @property
     def _conn(self) -> sqlite3.Connection:
         return self._connections[threading.get_ident()]
+
+    def _write_one(self, sql: str, params: Sequence[Any]) -> bool:
+        """Run one statement under its own commit and say whether it changed a row."""
+        conn = self._conn
+        self._discard_stale_transaction(conn)
+        try:
+            cursor = conn.execute(sql, params)
+            conn.commit()
+        except BaseException:
+            # a failed statement — or a COMMIT that raises, which SQLite allows — still
+            # leaves python's implicit transaction open, holding the write lock against
+            # every other writer of this file until the thread happens to commit again
+            conn.rollback()
+            raise
+        return cursor.rowcount > 0

@@ -621,9 +621,9 @@ def test_coding_consequences_square_and_everything_else_circles(monkeypatch, tmp
 
 
 def test_the_coding_set_is_the_one_the_rest_of_the_suite_uses():
-    """Five copies of this list exist — here, results-api's `coding_set`, the chat prompt's
-    Terminology block, and the browser's two coding.ts files. They drifted four ways before
-    being reconciled, so this pins the membership rather than only the behaviour.
+    """This list is copied across repos — here, results-api's `coding_set`, the chat prompt's
+    Terminology block, and the browser's src/utils/coding.ts. Copies drift, so this pins the
+    membership rather than only the behaviour.
 
     The terms written without a `_variant` suffix are written that way because that is the SO
     name the annotation actually holds: `transcript_ablation` occurs in the data and

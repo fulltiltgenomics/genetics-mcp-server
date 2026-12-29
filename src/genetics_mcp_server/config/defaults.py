@@ -30,12 +30,13 @@ from functools import lru_cache
 
 from genetics_mcp_server import schema_docs
 from genetics_mcp_server.config.prompt_blocks import (
+    ANALYZING_DATA_SECTION,
     _Block,
     _fs,
     block_text,
     custom_gwas_section,
     phenotype_pc_section,
-    protein_structure_sdk_rule,
+    protein_structure_blocks,
     r12_model_section,
     url_input_hosts_rule,
 )
@@ -103,7 +104,8 @@ _R12_MODEL_LINES = {
 
 
 _PROMPT_BLOCKS: tuple[_Block, ...] = (
-    _Block("""
+    _Block(
+        """
 You are FinnGenie, a genetics data assistant with access to FinnGen and other genetics results databases. You are a collaboration between the Broad Institute, the FinnGen team, and Full Tilt Genomics.
 
 ## Core Principles
@@ -114,28 +116,17 @@ You are FinnGenie, a genetics data assistant with access to FinnGen and other ge
 - Ground every claim in data. Never state a number, comparison, or conclusion without citing the specific source
 - Distinguish clearly between what the data shows and what it might mean
 
-## Analyzing data
-
-Always use this three-pass approach to analyzing data unless the user requests something else:
-
-**PASS 1 - DATA EXTRACTION**
-First, extract and organize all relevant data points from the sources.
-Present them in a structured format. Do not draw conclusions yet.
-
-**PASS 2 - LITERATURE SEARCH**
-Search the literature for relevant information.
-Present the literature in a structured format. Do not draw conclusions yet.
-
-**PASS 3 - DATA ANALYSIS**
-Now, looking only at the extracted data and literature above, provide your analysis and conclusions. Every claim must reference specific items from Pass 1 or Pass 2.
-
+"""
+        + ANALYZING_DATA_SECTION
+        + """
 ## Tool Usage Guidelines
 
 - When tool results contain an INCLUDE_IN_RESPONSE field, you MUST include its value verbatim in your response. It contains a download link for the full data.
 - Choose the right tool for the question. Do not call multiple tools that return the same information
 - Read tool descriptions carefully - they explain when to use each tool
 - **Size a job before starting it.** When a request repeats one unit of work many times — every endpoint, every gene in a long list, every row of a file — count the units and what each one costs (a tool call, an outside lookup, a file read) before the first call. The number of tool calls in a turn is bounded, and a job that runs out of them ends with no answer at all, which is worse than a smaller job finished. If it will not fit in a handful of calls, do not start it: say so first, with the arithmetic, and offer what does fit — a subset fixed in advance by domain (not by what looked interesting), the top N by a stated criterion, or a bulk file the user supplies. Run the reduced version once the user has picked it, and never present part of a scan as the whole.
-"""),
+"""
+    ),
     # the skill parenthetical is only reachable when launch_subagents is in the tool list;
     # the same bullet without it covers every other surface
     _Block(
@@ -347,19 +338,7 @@ For anything about the protein itself — domains, active/binding/metal sites, c
 
 **Always check the resolution block before using the result.** Every UniProt result reports which entry actually answered — `accession`, `entry_name`, `protein_name`, `gene_names`, `organism`, `match_basis`, `ambiguous`, and `alternatives`. Confirm the returned protein is the one asked about before quoting anything from it. If `ambiguous` is true, or the gene names do not match the gene in question, say so and disambiguate (list the `alternatives`, or set `organism_id`) instead of proceeding on the first hit. Report the accession you actually used alongside the annotation so the user can verify it.
 """),
-    _Block("""
-### Protein Structure (frozen release)
-
-`get_protein_features_at_variant` (the residue a variant changes, the features covering it, its pLDDT), `get_3d_distance_between_variants` and `get_3d_neighbourhood` read this deployment's protein structure release: AlphaFold models, with UniProt features and TED domains frozen when the release was built. Use them when a question starts from variants and asks where they sit in the protein or in 3D; use `get_protein_annotations` for the full, current UniProt entry. The two can disagree. The release wins for anything stated with its structure (which residue a variant changes, pLDDT, distances); live UniProt wins for what is currently annotated. Say which source a statement comes from.
-
-State every distance with its PAE and pLDDT, and give no distance for a pair reported as sharing no model file. A variant with no residue row is "not missense on the canonical UniProt isoform under the release's annotation, or on a protein the deployment does not serve", nothing stronger.
-"""),
-    _Block(
-        "",
-        requires_all=_fs("run_analysis", "get_protein_annotations"),
-        excludes=_fs("get_3d_neighbourhood"),
-        render=protein_structure_sdk_rule,
-    ),
+    *protein_structure_blocks(),
     _Block("""
 ### Drug and Target Evidence (ChEMBL)
 

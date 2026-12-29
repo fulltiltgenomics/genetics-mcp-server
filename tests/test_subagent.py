@@ -841,20 +841,23 @@ class TestTokenAccumulation:
         assert r["output_tokens"] == 50
 
 
+def _make_settings_mock():
+    settings = MagicMock()
+    settings.subagent_model = ""
+    settings.fast_model = "claude-haiku-4-5"
+    settings.temperature = 0.3
+    settings.mcp_max_result_size = 50000
+    settings.subagent_timeout = 120
+    settings.enable_subagents = True
+    settings.disabled_tools = set()
+    settings.subagent_allowed_paths_list = []
+    return settings
+
+
 class TestProgressCallback:
     """Tests that _run_subagent invokes the progress_callback at key lifecycle points."""
 
-    def _make_settings_mock(self):
-        settings = MagicMock()
-        settings.subagent_model = ""
-        settings.fast_model = "claude-haiku-4-5"
-        settings.temperature = 0.3
-        settings.mcp_max_result_size = 50000
-        settings.subagent_timeout = 120
-        settings.enable_subagents = True
-        settings.disabled_tools = set()
-        settings.subagent_allowed_paths_list = []
-        return settings
+    _make_settings_mock = staticmethod(_make_settings_mock)
 
     def _make_message(self, text="done", tool_uses=None):
         content = []
@@ -1119,17 +1122,7 @@ class TestExternalToolInclusion:
 class TestSubagentIdInResults:
     """Tests that subagent_id propagates through to run_subagents output."""
 
-    def _make_settings_mock(self):
-        settings = MagicMock()
-        settings.subagent_model = ""
-        settings.fast_model = "claude-haiku-4-5"
-        settings.temperature = 0.3
-        settings.mcp_max_result_size = 50000
-        settings.subagent_timeout = 120
-        settings.enable_subagents = True
-        settings.disabled_tools = set()
-        settings.subagent_allowed_paths_list = []
-        return settings
+    _make_settings_mock = staticmethod(_make_settings_mock)
 
     def _make_message(self, text="done"):
         content = []

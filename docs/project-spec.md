@@ -2125,9 +2125,10 @@ the `tools` parameter deleted rather than shortened — that is two thirds of th
 UniProt and ChEMBL sections are most of it. Measured on `claude-opus-5`: the `code` surface
 61,443 -> 58,083 tokens (-5.5%), the `nocode` surface 12,262 -> 8,514 (-30.6%); the code surface
 moves less because the view reference, which both variants share, is 86% of the condensed prompt.
-`## Analyzing data` is deliberately not condensed — its three PASS blocks are byte-identical to
-`legacy`'s, because both verbosity fragments name the passes and `tests/test_chat_api.py` pins
-that every registered variant carries them.
+`## Analyzing data` is deliberately not condensed — both variants splice in the one
+`ANALYZING_DATA_SECTION` of `config/prompt_blocks.py`, because both verbosity fragments name the
+passes and `tests/test_chat_api.py` pins that every registered variant carries them. The protein
+structure guidance is shared the same way (`protein_structure_blocks()`).
 
 It also resolved two self-contradictions the old prompt carried on the `code` surface: a
 gene-window SQL example that cast `chr` to STRING where the generated view docs say it is INT64

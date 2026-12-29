@@ -693,19 +693,10 @@ class LLMConfigDB(ThreadLocalDB):
 
     def delete_user_comment(self, user_id: str, comment_id: int) -> bool:
         """Delete a user's comment."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "DELETE FROM user_comments WHERE id = ? AND user_id = ?",
-                (comment_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "DELETE FROM user_comments WHERE id = ? AND user_id = ?",
+            (comment_id, user_id),
+        )
 
     # user settings
 
@@ -1176,26 +1167,14 @@ class LLMConfigDB(ThreadLocalDB):
         offered the legacy import, and chat messages will reference sets by id from a separate
         database file where no foreign key can catch a dangling reference.
         """
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                UPDATE user_instruction_sets
-                SET archived_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND user_id = ? AND archived_at IS NULL
-                """,
-                (set_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            # a failed UPDATE — or a COMMIT that raises, which SQLite allows — still leaves
-            # python's implicit transaction open, holding the write lock against every other
-            # writer of this file until the thread happens to commit something else
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            """
+            UPDATE user_instruction_sets
+            SET archived_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ? AND archived_at IS NULL
+            """,
+            (set_id, user_id),
+        )
 
     # user API tokens
 
@@ -1301,19 +1280,10 @@ class LLMConfigDB(ThreadLocalDB):
 
     def revoke_api_token(self, user_id: str, token_id: int) -> bool:
         """Revoke a token (sets is_active = 0)."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "UPDATE user_api_tokens SET is_active = 0 WHERE id = ? AND user_id = ?",
-                (token_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "UPDATE user_api_tokens SET is_active = 0 WHERE id = ? AND user_id = ?",
+            (token_id, user_id),
+        )
 
     def validate_api_token(self, token: str) -> str | None:
         """Validate a token and return user_id if valid, else None.
@@ -1467,18 +1437,10 @@ class LLMConfigDB(ThreadLocalDB):
 
     def revoke_access_grant(self, email: str) -> bool:
         """End a grant now. False when the address holds no active grant."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        try:
-            cursor = conn.execute(
-                "UPDATE access_grants SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL",
-                (self._utc_stamp(datetime.now(timezone.utc)), self._normalize_email(email)),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "UPDATE access_grants SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL",
+            (self._utc_stamp(datetime.now(timezone.utc)), self._normalize_email(email)),
+        )
 
     def record_access_grant_email(self, email: str, error: str | None) -> None:
         """Note the outcome of the notification e-mail: a send time, or the failure text."""

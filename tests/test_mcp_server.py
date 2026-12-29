@@ -589,6 +589,20 @@ class TestToolDescriptions:
                     )
 
 
+async def _collect_response(app, scope):
+    """Invoke the ASGI app and collect sent response messages."""
+    messages: list[dict] = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    await app(scope, receive, send)
+    return messages
+
+
 class TestBearerAuthMiddleware:
     """Tests for ASGI bearer auth middleware with query param support."""
 
@@ -626,19 +640,7 @@ class TestBearerAuthMiddleware:
         app = _wrap_with_bearer_auth(inner_app, [self.VALID_KEY])
         return app, call_log
 
-    @staticmethod
-    async def _collect_response(app, scope):
-        """Invoke the ASGI app and collect sent response messages."""
-        messages: list[dict] = []
-
-        async def receive():
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            messages.append(message)
-
-        await app(scope, receive, send)
-        return messages
+    _collect_response = staticmethod(_collect_response)
 
     @pytest.mark.asyncio
     async def test_query_param_token_rejected_by_default(self, wrapped_app):
@@ -846,18 +848,7 @@ class TestBearerAuthJWT:
     def _bearer_header(token: str) -> list[tuple[bytes, bytes]]:
         return [(b"authorization", f"Bearer {token}".encode())]
 
-    @staticmethod
-    async def _collect_response(app, scope):
-        messages: list[dict] = []
-
-        async def receive():
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            messages.append(message)
-
-        await app(scope, receive, send)
-        return messages
+    _collect_response = staticmethod(_collect_response)
 
     def _build_app(self, monkeypatch, *, verify_result, settings):
         """Build an auth-wrapped ASGI app with mocked JWT verification + settings."""
@@ -1409,18 +1400,7 @@ class _OAuthDisabledSettings:
 class TestOAuthMetadataDiscovery:
     """Tests for RFC 9728 protected-resource metadata and WWW-Authenticate."""
 
-    @staticmethod
-    async def _collect_response(app, scope):
-        messages: list[dict] = []
-
-        async def receive():
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            messages.append(message)
-
-        await app(scope, receive, send)
-        return messages
+    _collect_response = staticmethod(_collect_response)
 
     def _build_app(self, monkeypatch, settings):
         from genetics_mcp_server.mcp_server import _wrap_with_bearer_auth

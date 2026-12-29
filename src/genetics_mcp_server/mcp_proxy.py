@@ -351,6 +351,26 @@ class MCPProxyClient:
         except Exception as e:
             logger.debug(f"{method} to {self.url} failed: {e}")
 
+    def _read_response(self, response: httpx.Response, payload: dict) -> dict:
+        """The JSON-RPC answer in a POST's response, whether sent as JSON or as an SSE stream."""
+        logger.debug(
+            f"Response status={response.status_code} content-type={response.headers.get('content-type')}"
+        )
+        logger.debug(f"Response body (first 500 chars): {response.text[:500]}")
+        response.raise_for_status()
+
+        if "mcp-session-id" in response.headers:
+            self.session_id = response.headers["mcp-session-id"]
+
+        content_type = response.headers.get("content-type", "")
+        if "text/event-stream" in content_type:
+            result = self._parse_sse_response(response.text, payload.get("id"))
+            if result:
+                return result
+            raise RuntimeError(f"Failed to parse SSE response: {response.text}")
+
+        return response.json()
+
     def _post_sync(self, payload: dict) -> dict:
         """Synchronous POST to the server's JSON-RPC endpoint."""
         url = self.url
@@ -362,23 +382,7 @@ class MCPProxyClient:
 
         with httpx.Client(timeout=self.timeout) as client:
             response = client.post(url, json=payload, headers=headers)
-            logger.debug(
-                f"Response status={response.status_code} content-type={response.headers.get('content-type')}"
-            )
-            logger.debug(f"Response body (first 500 chars): {response.text[:500]}")
-            response.raise_for_status()
-
-            if "mcp-session-id" in response.headers:
-                self.session_id = response.headers["mcp-session-id"]
-
-            content_type = response.headers.get("content-type", "")
-            if "text/event-stream" in content_type:
-                result = self._parse_sse_response(response.text, payload.get("id"))
-                if result:
-                    return result
-                raise RuntimeError(f"Failed to parse SSE response: {response.text}")
-
-            return response.json()
+            return self._read_response(response, payload)
 
     async def _post_async(self, payload: dict) -> dict:
         """Async POST to the server's JSON-RPC endpoint."""
@@ -392,23 +396,7 @@ class MCPProxyClient:
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(url, json=payload, headers=headers)
-            logger.debug(
-                f"Response status={response.status_code} content-type={response.headers.get('content-type')}"
-            )
-            logger.debug(f"Response body (first 500 chars): {response.text[:500]}")
-            response.raise_for_status()
-
-            if "mcp-session-id" in response.headers:
-                self.session_id = response.headers["mcp-session-id"]
-
-            content_type = response.headers.get("content-type", "")
-            if "text/event-stream" in content_type:
-                result = self._parse_sse_response(response.text, payload.get("id"))
-                if result:
-                    return result
-                raise RuntimeError(f"Failed to parse SSE response: {response.text}")
-
-            return response.json()
+            return self._read_response(response, payload)
 
     def initialize_sync(self) -> bool:
         """Initialize connection to the remote MCP server synchronously."""

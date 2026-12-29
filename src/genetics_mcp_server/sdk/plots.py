@@ -101,10 +101,10 @@ _MARKER_CODING = "s"
 _MARKER_OTHER = "o"
 
 # VEP terms that change the protein a transcript codes for. This is the suite's shared
-# definition of "coding" and it is duplicated rather than shared because the other four copies
+# definition of "coding" and it is duplicated rather than shared because the other copies
 # are in another repo or another language: genetics-results-api app/config/common.py
-# `coding_set`, genetics-results-browser src/utils/coding.ts and bff/coding.ts, and the chat
-# prompt's Terminology block in config/defaults.py. Changing one means changing all five.
+# `coding_set`, genetics-results-browser src/utils/coding.ts, and the chat prompt's
+# Terminology block in config/defaults.py. Changing one means changing them all.
 #
 # TWO DELIBERATE EXCLUSIONS, both of which look like omissions. `synonymous_variant` sits in a
 # coding sequence and leaves the protein identical, so a square would claim a protein effect
@@ -2546,6 +2546,21 @@ def _forest_pool(estimates: list[float], ses: list[float], method: str) -> dict[
     }
 
 
+def _xlim_pair(xlim: Any, ratio: bool) -> tuple[float, float]:
+    """A caller's `xlim` as (low, high) in axis units, refused unless it can be drawn."""
+    try:
+        x_lo, x_hi = float(xlim[0]), float(xlim[1])
+    except (TypeError, ValueError, IndexError):
+        raise GeneticsUsageError(
+            f"xlim is a (low, high) pair in the units of the axis; got {xlim!r}"
+        )
+    if not x_lo < x_hi or (ratio and x_lo <= 0):
+        raise GeneticsUsageError(
+            f"xlim must be increasing{' and positive on a ratio axis' if ratio else ''}; got {xlim!r}"
+        )
+    return x_lo, x_hi
+
+
 def _forest_limits(marks: list[dict[str, Any]]) -> tuple[float, float]:
     """The axis limits on the analysis scale, where the null is 0.
 
@@ -2954,16 +2969,7 @@ def forest(
         return math.exp(max(min(a, _FOREST_MAX_LOG), -_FOREST_MAX_LOG)) if ratio else a
 
     if xlim is not None:
-        try:
-            x_lo, x_hi = float(xlim[0]), float(xlim[1])
-        except (TypeError, ValueError, IndexError):
-            raise GeneticsUsageError(
-                f"xlim is a (low, high) pair in the units of the axis; got {xlim!r}"
-            )
-        if not x_lo < x_hi or (ratio and x_lo <= 0):
-            raise GeneticsUsageError(
-                f"xlim must be increasing{' and positive on a ratio axis' if ratio else ''}; got {xlim!r}"
-            )
+        x_lo, x_hi = _xlim_pair(xlim, ratio)
         lim_lo, lim_hi = (math.log(x_lo), math.log(x_hi)) if ratio else (x_lo, x_hi)
     else:
         lim_lo, lim_hi = _forest_limits(drawn)
@@ -3839,16 +3845,7 @@ def volcano(
         return math.exp(max(min(a, _FOREST_MAX_LOG), -_FOREST_MAX_LOG)) if ratio else float(a)
 
     if xlim is not None:
-        try:
-            x_lo, x_hi = float(xlim[0]), float(xlim[1])
-        except (TypeError, ValueError, IndexError):
-            raise GeneticsUsageError(
-                f"xlim is a (low, high) pair in the units of the axis; got {xlim!r}"
-            )
-        if not x_lo < x_hi or (ratio and x_lo <= 0):
-            raise GeneticsUsageError(
-                f"xlim must be increasing{' and positive on a ratio axis' if ratio else ''}; got {xlim!r}"
-            )
+        x_lo, x_hi = _xlim_pair(xlim, ratio)
         lim_lo, lim_hi = (math.log(x_lo), math.log(x_hi)) if ratio else (x_lo, x_hi)
     else:
         believable = (

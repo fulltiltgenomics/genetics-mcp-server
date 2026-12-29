@@ -1117,6 +1117,102 @@ class ToolExecutor:
             f") "
         )
 
+    # how a row's coordinates are tested against a gene span widened by `window` bp
+    _PEAK_NEAR_GENE = "a.peak_start <= g.gend + {window} AND a.peak_end >= g.gstart - {window}"
+    _POS_NEAR_GENE = "a.pos BETWEEN g.gstart - {window} AND g.gend + {window}"
+
+    async def _track_near_gene(
+        self,
+        track: str,
+        gene: str,
+        resources: str | None,
+        window: int,
+        limit: int,
+        with_metadata: bool,
+        *,
+        overlap: str,
+        order_by: str,
+    ) -> dict[str, Any]:
+        """Rows of the view `<track>_v` within `window` bp of a gene, via BigQuery.
+
+        Selection is by coordinates against the gene span from `gene_annotations_v`, never
+        by `gene_most_severe` attribution, which misses regulatory signal that sits near a
+        gene rather than inside it. `resources` filters on the view's derived `resource`
+        column.
+        """
+        try:
+            gene = normalize_literal(gene, name="gene")
+            gene_lit = quote_literal(gene, name="gene")
+            window_sql = sql_int(window, name="window", minimum=0, maximum=self._MAX_SQL_WINDOW)
+            limit_sql = sql_int(limit, name="limit", minimum=1, maximum=self._MAX_SQL_LIMIT)
+            limit = int(limit_sql)
+            resource_filter = ""
+            if resources:
+                rlist = [r.strip() for r in resources.split(",")]
+                quoted = quote_literal_list(rlist, name="resources")
+                resource_filter = f" AND a.resource IN ({quoted})"
+        except SqlValueError as e:
+            return {"success": False, "error": str(e)}
+
+        sql = (
+            f"{self._gene_window_cte(gene_lit)}"
+            f"SELECT a.* FROM {track}_v a "
+            f"JOIN g ON CAST(a.chr AS STRING) = CAST(g.chr AS STRING) "
+            f"AND {overlap.format(window=window_sql)} "
+            f"WHERE TRUE{resource_filter} "
+            f"ORDER BY {order_by} LIMIT {limit_sql}"
+        )
+        result = await self.query_database(sql, max_rows=limit)
+        if result.get("success"):
+            return self._bq_gene_payload(gene, result, f"{gene}_{track}.tsv", with_metadata)
+        return result
+
+    async def _track_by_variant(
+        self, track: str, variant: str, resources: str | None
+    ) -> dict[str, Any]:
+        """Rows of one regulatory track at a variant, from the results-api."""
+        params: dict[str, Any] = {"format": "json"}
+        if rlist := self._resources_param(resources):
+            params["resources"] = rlist
+        resp = await self.client.get(
+            f"{self.base_url}/v1/{track}/variant/{_seg(variant)}", params=params
+        )
+        if resp.status_code == 200:
+            results = resp.json()
+            return {
+                "success": True,
+                **self._columns_meta(resp),
+                "variant": variant,
+                "results": results,
+                "_download_data": {"results": results, "filename": f"{variant}_{track}.tsv"},
+            }
+        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+
+    async def _track_by_region(
+        self, track: str, chrom: str, start: int, end: int, resources: str | None
+    ) -> dict[str, Any]:
+        """Rows of one regulatory track overlapping a region, from the results-api."""
+        params: dict[str, Any] = {"format": "json"}
+        if rlist := self._resources_param(resources):
+            params["resources"] = rlist
+        resp = await self.client.get(
+            f"{self.base_url}/v1/{track}/region/{_seg(chrom)}/{_seg(start)}/{_seg(end)}",
+            params=params,
+        )
+        if resp.status_code == 200:
+            results = resp.json()
+            return {
+                "success": True,
+                **self._columns_meta(resp),
+                "region": f"{chrom}:{start}-{end}",
+                "results": results,
+                "_download_data": {
+                    "results": results,
+                    "filename": f"{chrom}_{start}_{end}_{track}.tsv",
+                },
+            }
+        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+
     @staticmethod
     def _strip_trailing_limit(sql: str) -> tuple[str, bool]:
         """Strip a trailing LIMIT clause (and optional semicolon) from SQL. Returns (sql, was_stripped)."""
@@ -1862,8 +1958,7 @@ class ToolExecutor:
             # Re-parsing the SQL token is safe only while the floor stays >= 0: sql_int
             # parenthesises negatives, and int("(-5)") raises a plain ValueError that the
             # `except SqlValueError` below does not catch, so the tool would raise instead
-            # of returning an error dict. Four sibling tools repeat this exact pair
-            # (get_open_chromatin/variant_effect/mpra/mpra_pip_concordance_by_gene).
+            # of returning an error dict. The other by-gene SQL builders repeat this pair.
             limit = int(limit_sql)
             dataset_filter = ""
             if resources:
@@ -1891,48 +1986,13 @@ class ToolExecutor:
         self, variant: str, resources: str | None = None
     ) -> dict[str, Any]:
         """Get open-chromatin atlas peaks overlapping a variant position via the results-api."""
-        params: dict[str, Any] = {"format": "json"}
-        if resources:
-            # list value -> repeated query params, which the API's list[str] Query expects
-            params["resources"] = [r.strip() for r in resources.split(",")]
-        resp = await self.client.get(
-            f"{self.base_url}/v1/open_chromatin/variant/{_seg(variant)}", params=params
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            return {
-                "success": True,
-                **self._columns_meta(resp),
-                "variant": variant,
-                "results": results,
-                "_download_data": {"results": results, "filename": f"{variant}_open_chromatin.tsv"},
-            }
-        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+        return await self._track_by_variant("open_chromatin", variant, resources)
 
     async def get_open_chromatin_by_region(
         self, chrom: str, start: int, end: int, resources: str | None = None
     ) -> dict[str, Any]:
         """Get open-chromatin atlas peaks overlapping a genomic region via the results-api."""
-        params: dict[str, Any] = {"format": "json"}
-        if resources:
-            params["resources"] = [r.strip() for r in resources.split(",")]
-        resp = await self.client.get(
-            f"{self.base_url}/v1/open_chromatin/region/{_seg(chrom)}/{_seg(start)}/{_seg(end)}",
-            params=params,
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            return {
-                "success": True,
-                **self._columns_meta(resp),
-                "region": f"{chrom}:{start}-{end}",
-                "results": results,
-                "_download_data": {
-                    "results": results,
-                    "filename": f"{chrom}_{start}_{end}_open_chromatin.tsv",
-                },
-            }
-        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+        return await self._track_by_region("open_chromatin", chrom, start, end, resources)
 
     async def get_open_chromatin_by_peak(
         self, peak_id: str, resources: str | None = None
@@ -2029,32 +2089,16 @@ class ToolExecutor:
         Gene coordinates come from `gene_annotations_v`; resources are filtered on the view's
         derived `resource` column.
         """
-        try:
-            gene = normalize_literal(gene, name="gene")
-            gene_lit = quote_literal(gene, name="gene")
-            window_sql = sql_int(window, name="window", minimum=0, maximum=self._MAX_SQL_WINDOW)
-            limit_sql = sql_int(limit, name="limit", minimum=1, maximum=self._MAX_SQL_LIMIT)
-            limit = int(limit_sql)
-            resource_filter = ""
-            if resources:
-                rlist = [r.strip() for r in resources.split(",")]
-                quoted = quote_literal_list(rlist, name="resources")
-                resource_filter = f" AND a.resource IN ({quoted})"
-        except SqlValueError as e:
-            return {"success": False, "error": str(e)}
-
-        sql = (
-            f"{self._gene_window_cte(gene_lit)}"
-            f"SELECT a.* FROM open_chromatin_v a "
-            f"JOIN g ON CAST(a.chr AS STRING) = CAST(g.chr AS STRING) "
-            f"AND a.peak_start <= g.gend + {window_sql} AND a.peak_end >= g.gstart - {window_sql} "
-            f"WHERE TRUE{resource_filter} "
-            f"ORDER BY a.tissue, a.cell_type, a.peak_start LIMIT {limit_sql}"
+        return await self._track_near_gene(
+            "open_chromatin",
+            gene,
+            resources,
+            window,
+            limit,
+            with_metadata,
+            overlap=self._PEAK_NEAR_GENE,
+            order_by="a.tissue, a.cell_type, a.peak_start",
         )
-        result = await self.query_database(sql, max_rows=limit)
-        if result.get("success"):
-            return self._bq_gene_payload(gene, result, f"{gene}_open_chromatin.tsv", with_metadata)
-        return result
 
     # -------------------------------------------------------------------------
     # ENCODE regulatory hub (ccre_v, ccre_gene_links_v, tf_motif_sites_v)
@@ -2496,23 +2540,7 @@ class ToolExecutor:
         Returns per-model (chrombpnet/flare) per-cell-type predicted scores for the variant.
         FLARE scores are pan-context (cell_type may be null); ChromBPNet scores are per context.
         """
-        params: dict[str, Any] = {"format": "json"}
-        if resources:
-            # list value -> repeated query params, which the API's list[str] Query expects
-            params["resources"] = [r.strip() for r in resources.split(",")]
-        resp = await self.client.get(
-            f"{self.base_url}/v1/variant_effect/variant/{_seg(variant)}", params=params
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            return {
-                "success": True,
-                **self._columns_meta(resp),
-                "variant": variant,
-                "results": results,
-                "_download_data": {"results": results, "filename": f"{variant}_variant_effect.tsv"},
-            }
-        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+        return await self._track_by_variant("variant_effect", variant, resources)
 
     async def get_variant_effect_by_gene(
         self,
@@ -2532,32 +2560,16 @@ class ToolExecutor:
         scores so the agent can summarize how strongly and in which cell types accessibility is
         predicted to be affected (FLARE is pan-context, so cell_type may be null).
         """
-        try:
-            gene = normalize_literal(gene, name="gene")
-            gene_lit = quote_literal(gene, name="gene")
-            window_sql = sql_int(window, name="window", minimum=0, maximum=self._MAX_SQL_WINDOW)
-            limit_sql = sql_int(limit, name="limit", minimum=1, maximum=self._MAX_SQL_LIMIT)
-            limit = int(limit_sql)
-            resource_filter = ""
-            if resources:
-                rlist = [r.strip() for r in resources.split(",")]
-                quoted = quote_literal_list(rlist, name="resources")
-                resource_filter = f" AND a.resource IN ({quoted})"
-        except SqlValueError as e:
-            return {"success": False, "error": str(e)}
-
-        sql = (
-            f"{self._gene_window_cte(gene_lit)}"
-            f"SELECT a.* FROM variant_effect_v a "
-            f"JOIN g ON CAST(a.chr AS STRING) = CAST(g.chr AS STRING) "
-            f"AND a.pos BETWEEN g.gstart - {window_sql} AND g.gend + {window_sql} "
-            f"WHERE TRUE{resource_filter} "
-            f"ORDER BY a.mlog10p DESC LIMIT {limit_sql}"
+        return await self._track_near_gene(
+            "variant_effect",
+            gene,
+            resources,
+            window,
+            limit,
+            with_metadata,
+            overlap=self._POS_NEAR_GENE,
+            order_by="a.mlog10p DESC",
         )
-        result = await self.query_database(sql, max_rows=limit)
-        if result.get("success"):
-            return self._bq_gene_payload(gene, result, f"{gene}_variant_effect.tsv", with_metadata)
-        return result
 
     async def get_mpra_by_variant(
         self, variant: str, resources: str | None = None
@@ -2567,47 +2579,13 @@ class ToolExecutor:
         Returns LONG rows (one per cell_line, incl. 'meta') with emVar/active/log2Skew/log2FC —
         measured intrinsic allelic activity, distinct from in-silico variant_effect predictions.
         """
-        params: dict[str, Any] = {"format": "json"}
-        if resources:
-            # list value -> repeated query params, which the API's list[str] Query expects
-            params["resources"] = [r.strip() for r in resources.split(",")]
-        resp = await self.client.get(
-            f"{self.base_url}/v1/mpra/variant/{_seg(variant)}", params=params
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            return {
-                "success": True,
-                **self._columns_meta(resp),
-                "variant": variant,
-                "results": results,
-                "_download_data": {"results": results, "filename": f"{variant}_mpra.tsv"},
-            }
-        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+        return await self._track_by_variant("mpra", variant, resources)
 
     async def get_mpra_by_region(
         self, chrom: str, start: int, end: int, resources: str | None = None
     ) -> dict[str, Any]:
         """Get measured MPRA cis-regulatory allelic activity for variants in a region via the results-api."""
-        params: dict[str, Any] = {"format": "json"}
-        if resources:
-            params["resources"] = [r.strip() for r in resources.split(",")]
-        resp = await self.client.get(
-            f"{self.base_url}/v1/mpra/region/{_seg(chrom)}/{_seg(start)}/{_seg(end)}", params=params
-        )
-        if resp.status_code == 200:
-            results = resp.json()
-            return {
-                "success": True,
-                **self._columns_meta(resp),
-                "region": f"{chrom}:{start}-{end}",
-                "results": results,
-                "_download_data": {
-                    "results": results,
-                    "filename": f"{chrom}_{start}_{end}_mpra.tsv",
-                },
-            }
-        return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text}"}
+        return await self._track_by_region("mpra", chrom, start, end, resources)
 
     async def get_mpra_by_gene(
         self,
@@ -2627,32 +2605,16 @@ class ToolExecutor:
         emVar/active/log2Skew/log2FC so the agent can summarize which variants are functionally
         active and how strongly; ordered by allelic-skew significance.
         """
-        try:
-            gene = normalize_literal(gene, name="gene")
-            gene_lit = quote_literal(gene, name="gene")
-            window_sql = sql_int(window, name="window", minimum=0, maximum=self._MAX_SQL_WINDOW)
-            limit_sql = sql_int(limit, name="limit", minimum=1, maximum=self._MAX_SQL_LIMIT)
-            limit = int(limit_sql)
-            resource_filter = ""
-            if resources:
-                rlist = [r.strip() for r in resources.split(",")]
-                quoted = quote_literal_list(rlist, name="resources")
-                resource_filter = f" AND a.resource IN ({quoted})"
-        except SqlValueError as e:
-            return {"success": False, "error": str(e)}
-
-        sql = (
-            f"{self._gene_window_cte(gene_lit)}"
-            f"SELECT a.* FROM mpra_v a "
-            f"JOIN g ON CAST(a.chr AS STRING) = CAST(g.chr AS STRING) "
-            f"AND a.pos BETWEEN g.gstart - {window_sql} AND g.gend + {window_sql} "
-            f"WHERE TRUE{resource_filter} "
-            f"ORDER BY a.log2Skew_mlog10p DESC LIMIT {limit_sql}"
+        return await self._track_near_gene(
+            "mpra",
+            gene,
+            resources,
+            window,
+            limit,
+            with_metadata,
+            overlap=self._POS_NEAR_GENE,
+            order_by="a.log2Skew_mlog10p DESC",
         )
-        result = await self.query_database(sql, max_rows=limit)
-        if result.get("success"):
-            return self._bq_gene_payload(gene, result, f"{gene}_mpra.tsv", with_metadata)
-        return result
 
     # -------------------------------------------------------------------------
     # HLA Tools
@@ -6534,6 +6496,20 @@ class ToolExecutor:
 
         return sorted(results, key=sort_key)
 
+    @staticmethod
+    def _lead_variant(row: dict[str, Any]) -> dict[str, Any]:
+        """The lead variant of a credible-set summary row, as both summaries report it."""
+        return {
+            "id": f"{row['chr']}:{row['pos']}:{row['ref']}:{row['alt']}",
+            "mlog10p": row["mlog10p"],
+            "beta": row["beta"],
+            "se": row["se"],
+            "pip": row["pip"],
+            "aaf": row["aaf"],
+            "most_severe": row["most_severe"],
+            "gene_most_severe": row["gene_most_severe"],
+        }
+
     def _summarize_credible_sets_trait(self, tsv_data: str) -> dict:
         """Summarize variant-level TSV data into credible set-level summary with coding/LoF counts."""
         import io
@@ -6622,16 +6598,7 @@ class ToolExecutor:
                     "n_lof": row["n_lof"],
                     "min_aaf": row["min_aaf"],
                     "max_aaf": row["max_aaf"],
-                    "lead_variant": {
-                        "id": f"{row['chr']}:{row['pos']}:{row['ref']}:{row['alt']}",
-                        "mlog10p": row["mlog10p"],
-                        "beta": row["beta"],
-                        "se": row["se"],
-                        "pip": row["pip"],
-                        "aaf": row["aaf"],
-                        "most_severe": row["most_severe"],
-                        "gene_most_severe": row["gene_most_severe"],
-                    },
+                    "lead_variant": self._lead_variant(row),
                     "gene_consequence_counts": gcc,
                 }
             )
@@ -6725,16 +6692,7 @@ class ToolExecutor:
                     "n_lof": row["n_lof"],
                     "min_aaf": row["min_aaf"],
                     "max_aaf": row["max_aaf"],
-                    "lead_variant": {
-                        "id": f"{row['chr']}:{row['pos']}:{row['ref']}:{row['alt']}",
-                        "mlog10p": row["mlog10p"],
-                        "beta": row["beta"],
-                        "se": row["se"],
-                        "pip": row["pip"],
-                        "aaf": row["aaf"],
-                        "most_severe": row["most_severe"],
-                        "gene_most_severe": row["gene_most_severe"],
-                    },
+                    "lead_variant": self._lead_variant(row),
                 }
             )
 

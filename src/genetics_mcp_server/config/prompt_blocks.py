@@ -144,6 +144,33 @@ def url_fetch_allowed_hosts() -> tuple[str, ...] | None:
     return hosts
 
 
+# both verbosity fragments name the three passes, so every prompt variant carries this
+# section word for word
+ANALYZING_DATA_SECTION = """## Analyzing data
+
+Always use this three-pass approach to analyzing data unless the user requests something else:
+
+**PASS 1 - DATA EXTRACTION**
+First, extract and organize all relevant data points from the sources.
+Present them in a structured format. Do not draw conclusions yet.
+
+**PASS 2 - LITERATURE SEARCH**
+Search the literature for relevant information.
+Present the literature in a structured format. Do not draw conclusions yet.
+
+**PASS 3 - DATA ANALYSIS**
+Now, looking only at the extracted data and literature above, provide your analysis and conclusions. Every claim must reference specific items from Pass 1 or Pass 2.
+"""
+
+
+_PROTEIN_STRUCTURE_SECTION = """
+### Protein Structure (frozen release)
+
+`get_protein_features_at_variant` (the residue a variant changes, the features covering it, its pLDDT), `get_3d_distance_between_variants` and `get_3d_neighbourhood` read this deployment's protein structure release: AlphaFold models, with UniProt features and TED domains frozen when the release was built. Use them when a question starts from variants and asks where they sit in the protein or in 3D; use `get_protein_annotations` for the full, current UniProt entry. The two can disagree. The release wins for anything stated with its structure (which residue a variant changes, pLDDT, distances); live UniProt wins for what is currently annotated. Say which source a statement comes from.
+
+State every distance with its PAE and pLDDT, and give no distance for a pair reported as sharing no model file. A variant with no residue row is "not missense on the canonical UniProt isoform under the release's annotation, or on a protein the deployment does not serve", nothing stronger.
+"""
+
 _PROTEIN_STRUCTURE_SDK_RULE = """
 ### Protein Structure (frozen release)
 
@@ -162,6 +189,20 @@ def protein_structure_sdk_rule() -> str | None:
     from genetics_mcp_server.config.settings import get_settings
 
     return _PROTEIN_STRUCTURE_SDK_RULE if get_settings().protein_structure_offered else None
+
+
+def protein_structure_blocks() -> tuple[_Block, ...]:
+    """The protein structure guidance of every prompt variant: the tool wording, or the SDK
+    wording on the surface that reaches the layer from a script."""
+    return (
+        _Block(_PROTEIN_STRUCTURE_SECTION),
+        _Block(
+            "",
+            requires_all=_fs("run_analysis", "get_protein_annotations"),
+            excludes=_fs("get_3d_neighbourhood"),
+            render=protein_structure_sdk_rule,
+        ),
+    )
 
 
 def url_input_hosts_rule() -> str | None:

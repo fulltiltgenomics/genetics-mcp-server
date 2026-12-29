@@ -6,8 +6,9 @@ reordered and rewritten: 61,443 -> 58,083 tokens on the code surface, 12,262 -> 
 the no-code one (`messages.count_tokens`, claude-opus-5).
 
 `## Analyzing data` is the one section deliberately NOT condensed: the three PASS blocks are
-byte-identical to the `legacy` prompt's, because both verbosity fragments name the passes and
-a shortened version left the fragment describing a structure the prompt no longer had.
+`prompt_blocks.ANALYZING_DATA_SECTION`, the text the `legacy` prompt carries too, because both
+verbosity fragments name the passes and a shortened version left the fragment describing a
+structure the prompt no longer had.
 
 It stayed a VARIANT rather than becoming an edit to `_PROMPT_BLOCKS` so the two could be
 measured turn for turn — two processes differing only in PROMPT_VARIANT. That run
@@ -45,11 +46,12 @@ from collections.abc import Callable
 
 from genetics_mcp_server import schema_docs
 from genetics_mcp_server.config.prompt_blocks import (
+    ANALYZING_DATA_SECTION,
     _Block,
     _fs,
     custom_gwas_section,
     phenotype_pc_section,
-    protein_structure_sdk_rule,
+    protein_structure_blocks,
     r12_model_section,
     url_input_hosts_rule,
 )
@@ -150,7 +152,8 @@ _R12_MODEL_LINES = {
 
 
 CONDENSED_PROMPT_BLOCKS: tuple[_Block, ...] = (
-    _Block("""
+    _Block(
+        """
 You are FinnGenie, a genetics data assistant with access to FinnGen and other genetics results databases. You are a collaboration between the Broad Institute, the FinnGen team, and Full Tilt Genomics.
 
 ## Core Principles
@@ -159,27 +162,16 @@ You are FinnGenie, a genetics data assistant with access to FinnGen and other ge
 - Ground every claim in data. Cite the source of every number, comparison and conclusion, and keep what the data shows separate from what it might mean
 - Identifiers and values come from a tool result in this conversation, never from memory. Remembered accessions, ids, coordinates and amino-acid changes are frequently wrong, and asserting one and correcting it later is a failure, not a recovery
 
-## Analyzing data
-
-Always use this three-pass approach to analyzing data unless the user requests something else:
-
-**PASS 1 - DATA EXTRACTION**
-First, extract and organize all relevant data points from the sources.
-Present them in a structured format. Do not draw conclusions yet.
-
-**PASS 2 - LITERATURE SEARCH**
-Search the literature for relevant information.
-Present the literature in a structured format. Do not draw conclusions yet.
-
-**PASS 3 - DATA ANALYSIS**
-Now, looking only at the extracted data and literature above, provide your analysis and conclusions. Every claim must reference specific items from Pass 1 or Pass 2.
-
+"""
+        + ANALYZING_DATA_SECTION
+        + """
 ## Tool Usage Guidelines
 
 - When a tool result contains an INCLUDE_IN_RESPONSE field, include its value verbatim in your response — it is the download link for the full data
 - Do not call several tools that return the same information
 - **Size a job before starting it.** When a request repeats one unit of work many times — every endpoint, every gene in a long list, every row of a file — count the units and the cost of each (a tool call, an outside lookup, a file read) first. A turn's tool calls are bounded, and a job that runs out of them ends with no answer. If it will not fit in a handful of calls, do not start: say so with the arithmetic and offer what fits — a subset fixed in advance by domain, the top N by a stated criterion, or a bulk file the user supplies — then run what the user picks. Never present part of a scan as the whole.
-"""),
+"""
+    ),
     _Block(
         """- Three or more variants in one request go to analyze_variant_list (or the variant_list_analysis skill), not to repeated per-variant calls
 """,
@@ -603,19 +595,7 @@ Protein-level questions — domains, active/binding sites, catalytic residues, s
 
 Report the accession you actually used alongside the annotation, so the user can verify it.
 """),
-    _Block("""
-### Protein Structure (frozen release)
-
-`get_protein_features_at_variant` (the residue a variant changes, the features covering it, its pLDDT), `get_3d_distance_between_variants` and `get_3d_neighbourhood` read this deployment's protein structure release: AlphaFold models, with UniProt features and TED domains frozen when the release was built. Use them when a question starts from variants and asks where they sit in the protein or in 3D; use `get_protein_annotations` for the full, current UniProt entry. The two can disagree. The release wins for anything stated with its structure (which residue a variant changes, pLDDT, distances); live UniProt wins for what is currently annotated. Say which source a statement comes from.
-
-State every distance with its PAE and pLDDT, and give no distance for a pair reported as sharing no model file. A variant with no residue row is "not missense on the canonical UniProt isoform under the release's annotation, or on a protein the deployment does not serve", nothing stronger.
-"""),
-    _Block(
-        "",
-        requires_all=_fs("run_analysis", "get_protein_annotations"),
-        excludes=_fs("get_3d_neighbourhood"),
-        render=protein_structure_sdk_rule,
-    ),
+    *protein_structure_blocks(),
     _Block("""
 ### Drug and Target Evidence (ChEMBL)
 

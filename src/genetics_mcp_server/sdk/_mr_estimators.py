@@ -224,6 +224,19 @@ def _gls(x: np.ndarray, y: np.ndarray, omega_inv: np.ndarray):
     return beta, cov, float(resid @ omega_inv @ resid)
 
 
+def _with_ld(
+    frame: pl.DataFrame, correl: Any, options: dict[str, Any]
+) -> tuple[pl.DataFrame, np.ndarray | None]:
+    """The instruments `correl` covers and their r matrix; those it lacks are named in `options`."""
+    if correl is None:
+        return frame, None
+    r, dropped = _correlation(correl, frame["variant"].cast(pl.String).to_list())
+    if dropped:
+        frame = _subset(frame, [v for v in frame["variant"].to_list() if v not in dropped])
+        options["dropped_no_ld"] = dropped
+    return frame, r
+
+
 def ivw(data: Any, *, model: str = "default", correl: Any = None) -> dict:
     """Inverse-variance weighted estimate; MendelianRandomization::mr_ivw.
 
@@ -246,12 +259,7 @@ def ivw(data: Any, *, model: str = "default", correl: Any = None) -> dict:
         "weights": "first_order",
         "correl": correl is not None,
     }
-    r = None
-    if correl is not None:
-        r, dropped = _correlation(correl, frame["variant"].cast(pl.String).to_list())
-        if dropped:
-            frame = _subset(frame, [v for v in frame["variant"].to_list() if v not in dropped])
-            options["dropped_no_ld"] = dropped
+    frame, r = _with_ld(frame, correl, options)
     d = _Inst(frame)
     if d.k == 1:
         row = wald(frame).row(0, named=True)
@@ -341,12 +349,7 @@ def egger(data: Any, *, correl: Any = None) -> dict:
         "model": "random",
         "correl": correl is not None,
     }
-    r = None
-    if correl is not None:
-        r, dropped = _correlation(correl, frame["variant"].cast(pl.String).to_list())
-        if dropped:
-            frame = _subset(frame, [v for v in frame["variant"].to_list() if v not in dropped])
-            options["dropped_no_ld"] = dropped
+    frame, r = _with_ld(frame, correl, options)
     d = _Inst(frame, 3, "MR Egger")
     sign = np.where(d.bx < 0, -1.0, 1.0)
     bx, by = np.abs(d.bx), d.by * sign

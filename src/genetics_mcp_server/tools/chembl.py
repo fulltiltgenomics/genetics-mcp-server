@@ -392,9 +392,7 @@ class ChEMBLClient:
         except (TypeError, ValueError):
             return self._bad_param("min_phase", min_phase, query)
         try:
-            # the schema bound in definitions.py must match this expression — widen one
-            # without the other and rows are silently dropped below
-            result_cap = max(1, min(int(max_results), 100))
+            result_cap = self._result_cap(max_results)
         except (TypeError, ValueError):
             return self._bad_param("max_results", max_results, query)
 
@@ -596,9 +594,7 @@ class ChEMBLClient:
         except (TypeError, ValueError):
             return self._bad_param("pchembl_min", pchembl_min, query)
         try:
-            # the schema bound in definitions.py must match this expression — widen one
-            # without the other and rows are silently dropped below
-            result_cap = max(1, min(int(max_results), 100))
+            result_cap = self._result_cap(max_results)
         except (TypeError, ValueError):
             return self._bad_param("max_results", max_results, query)
 
@@ -883,6 +879,12 @@ class ChEMBLClient:
             "stage": sentinel.get("_stage") or stage,
             "resolution": resolution,
         }
+
+    @staticmethod
+    def _result_cap(max_results: Any) -> int:
+        # the schema bound in definitions.py must match this expression — widen one
+        # without the other and rows are silently dropped by the caller
+        return max(1, min(int(max_results), 100))
 
     @staticmethod
     def _bad_param(name: str, value: Any, query: str) -> dict[str, Any]:

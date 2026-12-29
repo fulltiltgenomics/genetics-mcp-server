@@ -607,23 +607,14 @@ class ChatHistoryDB(ThreadLocalDB):
             updates.append("updated_at = CURRENT_TIMESTAMP")
         params.extend([session_id, user_id])
 
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                f"""
-                UPDATE chat_sessions
-                SET {", ".join(updates)}
-                WHERE id = ? AND user_id = ?
-                """,
-                params,
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            f"""
+            UPDATE chat_sessions
+            SET {", ".join(updates)}
+            WHERE id = ? AND user_id = ?
+            """,
+            params,
+        )
 
     def touch_session(self, session_id: str) -> None:
         """Update the session's updated_at timestamp."""
@@ -686,19 +677,10 @@ class ChatHistoryDB(ThreadLocalDB):
 
     def set_shared(self, session_id: str, user_id: str, shared: bool) -> bool:
         """Set the shared flag on a session. Returns False if user doesn't own it."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "UPDATE chat_sessions SET shared = ? WHERE id = ? AND user_id = ?",
-                (shared, session_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "UPDATE chat_sessions SET shared = ? WHERE id = ? AND user_id = ?",
+            (shared, session_id, user_id),
+        )
 
     def set_context_digest(self, session_id: str, user_id: str, text: str) -> bool:
         """Write the digest text pinned to a session. First writer wins.
@@ -717,44 +699,26 @@ class ChatHistoryDB(ThreadLocalDB):
         whitespace, so the rendered-empty state has one representation and a
         blank render cannot occupy the slot under a value no caller can match.
         """
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
         stored = text if text.strip() else ""
-        try:
-            cursor.execute(
-                """
-                UPDATE chat_sessions
-                SET context_digest = ?
-                WHERE id = ? AND user_id = ? AND context_digest IS NULL
-                """,
-                (stored, session_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            """
+            UPDATE chat_sessions
+            SET context_digest = ?
+            WHERE id = ? AND user_id = ? AND context_digest IS NULL
+            """,
+            (stored, session_id, user_id),
+        )
 
     def set_pinned(self, session_id: str, user_id: str, pinned: bool) -> bool:
         """Pin or unpin a session. Owner-only; returns True if a row was updated."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                UPDATE chat_sessions
-                SET pinned_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END
-                WHERE id = ? AND user_id = ?
-                """,
-                (pinned, session_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            """
+            UPDATE chat_sessions
+            SET pinned_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END
+            WHERE id = ? AND user_id = ?
+            """,
+            (pinned, session_id, user_id),
+        )
 
     def create_project(self, user_id: str, name: str) -> ChatProject:
         """Create a project for user_id.
@@ -832,23 +796,14 @@ class ChatHistoryDB(ThreadLocalDB):
         clean = name.strip()
         if not clean:
             raise ValueError("project name must not be empty")
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                """
-                UPDATE chat_projects
-                SET name = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND user_id = ?
-                """,
-                (clean, project_id, user_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            """
+            UPDATE chat_projects
+            SET name = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ?
+            """,
+            (clean, project_id, user_id),
+        )
 
     def delete_project(self, user_id: str, project_id: str) -> bool:
         """Delete a project, unfiling its sessions. Returns False if it is not this user's.
@@ -1282,19 +1237,10 @@ class ChatHistoryDB(ThreadLocalDB):
 
     def rate_message(self, message_id: str, thumbs_up: bool | None) -> bool:
         """Rate a message with thumbs up/down. Returns True if updated."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "UPDATE chat_messages SET thumbs_up = ? WHERE id = ?",
-                (thumbs_up, message_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "UPDATE chat_messages SET thumbs_up = ? WHERE id = ?",
+            (thumbs_up, message_id),
+        )
 
     def add_attachment(
         self,
@@ -1380,19 +1326,10 @@ class ChatHistoryDB(ThreadLocalDB):
 
     def delete_attachment(self, attachment_id: str, session_id: str) -> bool:
         """Delete an attachment. Returns True if deleted."""
-        conn = self._conn
-        self._discard_stale_transaction(conn)
-        cursor = conn.cursor()
-        try:
-            cursor.execute(
-                "DELETE FROM chat_attachments WHERE id = ? AND session_id = ?",
-                (attachment_id, session_id),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return cursor.rowcount > 0
+        return self._write_one(
+            "DELETE FROM chat_attachments WHERE id = ? AND session_id = ?",
+            (attachment_id, session_id),
+        )
 
     def list_all_sessions(
         self,
@@ -1860,18 +1797,15 @@ class ChatHistoryDB(ThreadLocalDB):
         return (row[0], json.loads(row[1])) if row else None
 
     def set_wrapped(self, user_id: str, year: int, content: dict) -> None:
-        self._conn.execute(
+        self._write_one(
             "INSERT OR REPLACE INTO user_wrapped (user_id, year, content_json) VALUES (?, ?, ?)",
             (user_id, year, json.dumps(content)),
         )
-        self._conn.commit()
 
     def delete_wrapped(self, user_id: str, year: int) -> bool:
-        cursor = self._conn.execute(
+        return self._write_one(
             "DELETE FROM user_wrapped WHERE user_id = ? AND year = ?", (user_id, year)
         )
-        self._conn.commit()
-        return cursor.rowcount > 0
 
     def list_wrapped(self) -> list[tuple[str, int, str]]:
         """(user_id, year, created_at) for every stored year-in-review."""
