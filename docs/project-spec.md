@@ -109,10 +109,10 @@ Four evidence types that must not be conflated, because a user question about "r
 The two ENCODE hub tools are gated twice, like the protein structure tools:
 `ENCODE_REGULATORY_PROFILES` in `config/settings.py` names the profiles that may offer them,
 and `ENCODE_REGULATORY_ENABLED` is the deployment's claim that its BigQuery dataset has the four
-views loaded (`Settings.encode_regulatory_offered` is both). The suite's deploy preflight
-scans every view a profile exposes, so the views stay daly-only until finngen's tables are
-loaded; finngen is in `ENCODE_REGULATORY_PROFILES` ahead of that, and with the flag on there
-the tools would be listed against views db-api refuses. The hub's science,
+views loaded (`Settings.encode_regulatory_offered` is both). The four views and the SDK
+functions follow the profile alone, daly and finngen both: the suite's deploy preflight scans
+every view a profile exposes, so a profile is added to them only once its tables are loaded,
+and the flag is what keeps the tools off a deployment whose dataset lacks them. The hub's science,
 tool, SQL and SDK rules are four prompt blocks (`encode_hub_blocks()` in
 `config/prompt_condensed.py`, shared by both `PROMPT_VARIANTS` entries), each rendered only
 where the hub is offered by `on_encode_profile`: the views are reached from `query_database` and
@@ -993,7 +993,7 @@ The fallback row is deliberate — the value is read back from `chat_messages` r
 
 That covers one of the two drift directions. The other is a profile added HERE that the browser predates: the browser's `ToolProfile` (`genetics-results-browser/src/features/chat/chat.types.ts`) is `"code" | "nocode"` and its coercion (`chatOptionsApi.ts`) is `value === "code" ? "code" : "nocode"` with nothing enumerated, so an unrecognised stored value narrows to `nocode` — so a user whose stored `chat_tool_profile` is a server-only name silently gets the no-code surface instead of the one they chose, and neither signal above can see it (the value never reaches this server). The browser therefore asks `/chat/v1/tools/resolved` about an unrecognised stored value too and keeps it when `known_profile` is true. Since the collapse that direction can only cost a user the `code` surface: every other value
 resolves the same way whichever side invented it. Changing the accepted set here still
-requires editing that file: `tests/test_unknown_profile_warning.py::test_the_profile_key_set_is_pinned_against_the_browsers_copy` pins `KNOWN_TOOL_PROFILES` against a literal so the decision is deliberate, mirroring the browser's own pin in `useChatOptions.test.ts`.
+requires editing that file: `tests/test_unknown_profile_warning.py::test_the_profile_key_set_is_pinned_against_the_admin_default_and_the_browser` pins `KNOWN_TOOL_PROFILES` against a literal so the decision is deliberate, mirroring the browser's own pin in `useChatOptions.test.ts`.
 
 `GET /chat/v1/tools?resolved=true[&tool_profile=<value>][&enable_tools=false]` answers this table for a caller: a list of `{name, description, group, source}`, where `source` is `local`, `external` or `rag` and `group` is null for the two proxied sources. Bare (`resolved` omitted) the endpoint keeps its older answer — `TOOL_DEFINITIONS` verbatim, with each tool's full `parameters`, but no profile filter, no `disabled_tools`, and neither the BigQuery nor the subagent list — which is the raw catalogue, not a surface anyone is ever handed. The browser's Tools panel (`genetics-results-browser/src/features/chat/ToolsDialog.tsx`) shows a user what the assistant on screen can do, so it asks with `resolved=true` and the conversation's own profile. Both halves resolve through the same functions a chat request does — `LLMService.resolve_local_tools` and `resolve_proxied_tools`, the latter extracted from `stream_chat` for exactly this reason — so the panel cannot name a tool the model was not given, or miss one it was.
 
@@ -1155,6 +1155,7 @@ winner.
 | `variant_annotation(variant=\|region=\|gene=\|variants=)` | `get_variant_annotations` (already collapsed) |
 | `gene_annotations(region=\|nearest_to=\|group=)` | `get_genes_in_region`, `get_nearest_genes`, `get_gene_group_members` |
 | `expression(gene)` | `get_gene_expression` |
+| `cell_type_expression(gene[, level=, include_low_support=])` | `get_cell_type_expression`; profile-gated (`_PROFILE_GATED`), see `CELL_TYPE_EXPRESSION_ENABLED` |
 | `gene_disease(gene)` | `get_gene_disease_associations` |
 | `regulatory_elements_by_variant(variant \| chrom=+position=[, part=, padding=, organ=, biosample=, min_motif_score=])`, `regulatory_elements_by_gene(gene[, organ=, biosample=, exclude_self_promoter=, min_biosamples=, limit=])` | `get_regulatory_elements_by_variant`, `get_regulatory_elements_by_gene`; the by-variant function returns one `part` of the tool's result as a flat frame (its docstring lists the parts and their columns). Profile-gated by their own literal in `_PROFILE_GATED`, a subset of `ENCODE_REGULATORY_PROFILES` (`tests/test_sdk_regulatory_elements.py` asserts the subset) because the SDK follows the views; like the cell-type and protein functions they are gated on the profile half alone, so `ENCODE_REGULATORY_ENABLED` does not unbind them |
 | `protein_models(protein)`, `protein_residues(protein)`, `protein_features(protein)` | `get_protein_models`, `get_protein_residues`, `get_protein_features` — executor fetches over results-api's `/protein_structure/*`, not chat tools; profile-gated (`_PROFILE_GATED`). The row tables are read as TSV because results-api refuses the JSON form of the largest genes |
@@ -2049,7 +2050,7 @@ indistinguishable and roundtrips per turn underivable.
 - **Secret chat writes nothing**, checked before the database is reached. Counts and costs are not
   content, but a row keyed to a session id still says a conversation happened and what it cost,
   and secret chat is promised to leave no trace.
-- **Abnormal endings.** A turn stopped by `MCP_MAX_ITERATIONS` *is* recorded — that is the
+- **Abnormal endings.** A turn stopped by `settings.mcp_max_iterations` *is* recorded — that is the
   expensive tail the numbers exist to measure. A turn ended by an exception, a timeout or a client
   disconnect is not: it reaches neither the log line nor the write, and its partial accumulators
   would bias per-turn cost.
@@ -2314,7 +2315,7 @@ asserts each surface reaching data through `get_credible_sets_by_gene`, `query_d
 `run_analysis` emits **exactly one** arm-routing sentence, never zero and never two. Every profile
 happens to carry all three tools the API-preference bullet cited as examples, so the bullet's
 hostage dependence on them was invisible profile-by-profile.
-`tests/test_llm_service.py::TestResolveLocalToolNames` pins the resolution itself: `MCP_ENABLED=false`
+`tests/test_llm_service.py::TestResolveLocalToolNames` pins the resolution itself: `settings.mcp_enabled = False`
 advertises nothing, and `ENABLE_SUBAGENTS=true` with a dead `subagent_service` still hides
 `launch_subagents`. Those two disabling reasons must remain distinguishable in tests, so
 `CapturingService` in `tests/helpers.py` holds a live `subagent_service`.
@@ -3524,6 +3525,8 @@ Tests are in `tests/` using pytest with pytest-asyncio:
 | `test_bigquery_gene_tools.py` | BigQuery-backed gene tools: the two result shapes (`results` named as dicts for the model, `_download_data` positional and actually round-tripped through `_convert_to_tsv` to prove the TSV has a header row), empty results, loud failure on a `columns`/row-arity mismatch, and the injection defence on the five methods that build SQL themselves (injected gene/resource/window rejected before the query is issued, legitimate symbols quoted, `limit` honoured by both the statement and the row cap) |
 | `test_sql_safety.py` | Allow-list SQL literal validation: real gene/resource ids accepted, quote/backslash/semicolon/newline/NUL payloads rejected, numeric coercion and range checks |
 | `test_sdk.py` | Genetics SDK: argument-shape dispatch for every collapsed function (gene vs variant vs region vs phenotype), refusal of ambiguous or empty shapes and of arguments the selected branch cannot honour, region parsing, DataFrame return contract (positional db-api rows named from `columns`, empty results keeping their schema), `GeneticsError` on failure and on truncation, `limit` defaulting to the row ceiling, the row cap being lifted only on executors the client builds, `configure()` refusing to redirect the authenticated client, phenotype/dataset/gene-symbol lookups, the sync facade, and a subprocess check that importing the SDK pulls in no chat-backend module |
+| `test_encode_regulatory_tools.py` | `get_regulatory_elements_by_variant` / `_by_gene` against a recorder of canned db-api payloads: the statements they send (a literal `chr` on every partitioned ENCODE view, no `SELECT *`, the padded predicate), input refused before any query, result shaping, and where they are offered (profile and `ENCODE_REGULATORY_ENABLED`, MCP registration, off the code surface) |
+| `test_sdk_regulatory_elements.py` | `genetics.regulatory_elements_by_variant` / `_by_gene`: flat frames over the same tools, a capped list raising rather than returning a prefix, usage errors sending no query, and the profiles the SDK binds them on |
 | `test_gene_group_tools.py` | Gene group membership and symbol normalization |
 | `test_literature_search.py` | Literature backend selection, Perplexity metadata hydration |
 | `test_myvariant.py` | myvariant.info annotation tool |
@@ -3537,6 +3540,7 @@ Tests are in `tests/` using pytest with pytest-asyncio:
 | `test_analysis_timeseries.py` | Rolling-window series aggregation |
 | `test_memory_digest.py` | Entity extraction from stored `tool_use` inputs (real parameter names, views and column-keyed literals mined out of SQL and script text, free-text search queries excluded, tool results never read, malformed `content_json`) and the premise script over a synthetic DB carrying only the production tables — the returning/re-mention counts, the absent `chat_turn_metrics` reported rather than raised, no user id or session id in the output, and the `--bundle` output agreeing with the module it was cut from. Also `cluster_sessions` (chain linkage, the `min_shared` threshold, strict kinds only, order-independent numbering) and the M1/M2/M3 shares over a two-project synthetic history, including the pseudonym agreeing with `memory_gate.user_log_hash` |
 | `test_admin_router.py` | Admin router endpoints, auth guards, DB methods |
+| `test_wrapped.py` | The per-user year-in-review: the `user_wrapped` storage, `GET /chat/v1/chat/wrapped` (null without a row, the latest year otherwise) and `scripts/wrapped.py`, which validates content before storing it |
 | `test_cost.py` | Cost estimation and context window lookup |
 | `test_prompt_cache.py` | The zero-output cache requests: keep-alive timing, cancellation by the next turn, the stop on a re-send that writes, pre-warm cadence, idle and mismatch drops |
 | `test_replay_benchmark.py` | Replay harness: SSE/usage parsing, the discarded pre-answer prose kept with the call it followed, `--capture-thinking` (not requested by default, recorded against the iteration the stream names, falling back to the usage count when it names none), paired ordering, matched-pair analysis, tool_result replay, percentiles, error handling, and the per-call metadata taken from the stream's ordering rather than the `done` chunk — a call is attributed to the iteration whose `usage` chunk preceded it, `run_analysis` carries the sandbox's own clock, and arguments still come from the `done` chunk because `llm_service` rewrites the copy it streams (all over a local stub SSE server); `literature_results` captured for a `search_scientific_literature` call or a `literature_review` subagent task and capped, `LITERATURE_TOOL`/`LITERATURE_SUBAGENT_TOOL`/`LITERATURE_SUBAGENT_SKILL`/`LITERATURE_RESULT_CAP` pinned against `literature_judge`/`settings.mcp_max_result_size`, and `--literature-bearing`/`is_case_literature_bearing` filtering `load_cases` before `--limit` |
